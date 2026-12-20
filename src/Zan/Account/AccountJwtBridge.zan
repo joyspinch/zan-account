@@ -1,0 +1,112 @@
+using System;
+using Zan.Json;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 协同服务端与多产品微服务通用 JWT 桥接器：
+//   - 签发并验签标准 HS256 / RS256 JWT，与 ZanOffice collab_server.zan（SetJwtSecret）及未来 ZanMind / ZanCAD / ZanPS 协同服务直接互通；
+//   - 令牌携带 sub / name / tenantId / aud / edition / iat / exp，业务后端可无状态验签放行。
+public static class AccountJwtBridge {
+    public const string DefaultIssuer = "zan-account";
+
+    static string BuildCollabPayloadJson(AccountSession session, string productId, long ttlSeconds, long nowUnix) {
+        long ttl = ttlSeconds > 0L ? ttlSeconds : 3600L;
+        string pid = productId == null ? "" : productId.Trim().ToLower();
+        AccountEntitlement ent = session.EffectiveEntitlement(pid, nowUnix);
+        string uid = session.userId != null && session.userId != "" ? session.userId : session.username;
+        string display = (session.displayName != null && session.displayName != "")
+            ? session.displayName
+            : ((session.username != null && session.username != "") ? session.username : uid);
+
+        JsonValue payload = JsonValue.NewObject();
+        payload.PutStr("iss", AccountJwtBridge.DefaultIssuer);
+        payload.PutStr("sub", uid == null ? "" : uid);
+        payload.PutStr("name", display == null ? "" : display);
+        if (pid != "") {
+            payload.PutStr("aud", pid);
+        }
+        payload.PutInt("tenantId", (long)session.tenantId);
+        payload.PutStr("edition", ent.edition == null ? "community" : ent.edition);
+        payload.PutBool("collabAllowed", ent.AllowsFeature("collab"));
+        payload.PutInt("iat", nowUnix);
+        payload.PutInt("exp", nowUnix + ttl);
+        return payload.ToJson();
+    }
+
+    public static string IssueCollabJwtHs256(AccountSession session, string productId, string secret, long ttlSeconds, long nowUnix) {
+        if (session == null || secret == null || secret.Length < 16) { return ""; }
+        string payloadJson = AccountJwtBridge.BuildCollabPayloadJson(session, productId, ttlSeconds, nowUnix);
+        return Jwt.CreateHs256(payloadJson, secret, secret.Length);
+    }
+
+    public static string IssueCollabJwtRs256(AccountSession session, string productId, RsaKey privateKey, long ttlSeconds, long nowUnix) {
+        if (session == null || privateKey == null) { return ""; }
+        string payloadJson = AccountJwtBridge.BuildCollabPayloadJson(session, productId, ttlSeconds, nowUnix);
+        return Jwt.CreateRs256(payloadJson, privateKey);
+    }
+
+    static bool ExtractClaims(JwtToken tok, out string uid, out string name, out string edition, out int tenantId, out string err) {
+        uid = "";
+        name = "";
+        edition = "community";
+        tenantId = 0;
+        err = "";
+        if (tok == null || !tok.valid) {
+            err = (tok != null && tok.error != null && tok.error != "") ? tok.error : "invalid jwt";
+            return false;
+        }
+        JsonValue root = null;
+        try {
+            root = JsonValue.Parse(tok.payloadJson);
+        } catch (Exception) {
+            err = "malformed jwt payload";
+            return false;
+        }
+        if (root == null || !root.IsObject()) {
+            err = "jwt payload is not object";
+            return false;
+        }
+        uid = root.Str("sub", "").Trim();
+        name = root.Str("name", "").Trim();
+        edition = root.Str("edition", "community").Trim().ToLower();
+        tenantId = root.Int("tenantId", 0);
+        if (uid == "") {
+            err = "missing sub claim";
+            return false;
+        }
+        return true;
+    }
+
+    public static bool VerifyCollabJwtHs256(string token, string secret, string expectedAudience, long nowUnix,
+        out string uid, out string name, out string edition, out int tenantId, out string err) {
+        uid = "";
+        name = "";
+        edition = "community";
+        tenantId = 0;
+        err = "";
+        if (secret == null || secret.Length < 16) {
+            err = "jwt secret too short";
+            return false;
+        }
+        string aud = expectedAudience == null ? "" : expectedAudience.Trim().ToLower();
+        JwtToken tok = Jwt.ParseHs256(token, secret, secret.Length, nowUnix, AccountJwtBridge.DefaultIssuer, aud);
+        return AccountJwtBridge.ExtractClaims(tok, out uid, out name, out edition, out tenantId, out err);
+    }
+
+    public static bool VerifyCollabJwtRs256(string token, RsaKey publicKey, string expectedAudience, long nowUnix,
+        out string uid, out string name, out string edition, out int tenantId, out string err) {
+        uid = "";
+        name = "";
+        edition = "community";
+        tenantId = 0;
+        err = "";
+        if (publicKey == null) {
+            err = "missing rsa public key";
+            return false;
+        }
+        string aud = expectedAudience == null ? "" : expectedAudience.Trim().ToLower();
+        JwtToken tok = Jwt.ParseRs256(token, publicKey, nowUnix, AccountJwtBridge.DefaultIssuer, aud);
+        return AccountJwtBridge.ExtractClaims(tok, out uid, out name, out edition, out tenantId, out err);
+    }
+}

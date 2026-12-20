@@ -1,0 +1,31 @@
+# Build & Cache outputs
+build/
+.zan-cache/
+publish/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+
+# Server runtime data & logs
+server/build/
+server/data/
+server/logs/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+*.err
+zan_crash.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.cursor/

@@ -1,0 +1,78 @@
+using System;
+
+namespace Zan.Account;
+
+// 商业功能服务端权益校验结果（对应 POST /api/auth/entitlements/verify 与离线签名宽限回退）。
+public class AccountEntitlementVerifyResult {
+    public bool ok;
+    public bool allowed;
+    public bool verifiedOnline;
+    public int httpStatus;
+    public string productId;
+    public string featureKey;
+    public string edition;
+    public string reason;
+    public string entitlementToken;
+    public long serverUnix;
+    public long offlineUntilUnix;
+
+    public AccountEntitlementVerifyResult() {
+        this.ok = false;
+        this.allowed = false;
+        this.verifiedOnline = false;
+        this.httpStatus = 0;
+        this.productId = "";
+        this.featureKey = "";
+        this.edition = "community";
+        this.reason = "";
+        this.entitlementToken = "";
+        this.serverUnix = 0L;
+        this.offlineUntilUnix = 0L;
+    }
+
+    public static AccountEntitlementVerifyResult AllowOnline(string productId, string featureKey,
+        string edition, string reason, string entitlementToken, long serverUnix, long offlineUntilUnix, int httpStatus) {
+        AccountEntitlementVerifyResult r = new AccountEntitlementVerifyResult();
+        r.ok = true;
+        r.allowed = true;
+        r.verifiedOnline = true;
+        r.httpStatus = httpStatus;
+        r.productId = productId == null ? "" : productId;
+        r.featureKey = featureKey == null ? "" : featureKey;
+        r.edition = edition == null || edition == "" ? "pro" : edition;
+        r.reason = reason == null ? "" : reason;
+        r.entitlementToken = entitlementToken == null ? "" : entitlementToken;
+        r.serverUnix = serverUnix;
+        r.offlineUntilUnix = offlineUntilUnix;
+        return r;
+    }
+
+    public static AccountEntitlementVerifyResult AllowOfflineGrace(string productId, string featureKey,
+        string edition, string reason, long offlineUntilUnix) {
+        AccountEntitlementVerifyResult r = new AccountEntitlementVerifyResult();
+        r.ok = true;
+        r.allowed = true;
+        r.verifiedOnline = false;
+        r.httpStatus = 0;
+        r.productId = productId == null ? "" : productId;
+        r.featureKey = featureKey == null ? "" : featureKey;
+        r.edition = edition == null || edition == "" ? "community" : edition;
+        r.reason = reason == null ? "" : reason;
+        r.offlineUntilUnix = offlineUntilUnix;
+        return r;
+    }
+
+    public static AccountEntitlementVerifyResult Deny(string productId, string featureKey,
+        string edition, string reason, bool transportOk, int httpStatus) {
+        AccountEntitlementVerifyResult r = new AccountEntitlementVerifyResult();
+        r.ok = transportOk;
+        r.allowed = false;
+        r.verifiedOnline = transportOk;
+        r.httpStatus = httpStatus;
+        r.productId = productId == null ? "" : productId;
+        r.featureKey = featureKey == null ? "" : featureKey;
+        r.edition = edition == null || edition == "" ? "community" : edition;
+        r.reason = reason == null || reason == "" ? "商业功能未授权" : reason;
+        return r;
+    }
+}

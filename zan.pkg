@@ -1,0 +1,13 @@
+name = "Zan.Account"
+namespace_root = "Zan.Account"
+version = "1.0.0"
+description = "Unified account authentication, MVC cookie/bearer compatibility, cross-app portable/shared session store, product entitlements, and collaboration JWT bridge for the Zan software suite"
+author = "Zan Team"
+license = "MIT"
+capabilities = ["File", "Net"]
+
+[dependencies]
+Zan.IO = { version = "^1.0.0", source = "github:joyspinch/zan-io#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }

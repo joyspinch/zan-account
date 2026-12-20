@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Account;
+using Zan.Account.Mvc;
+using Zan.Security.Cryptography;
+
+class ZanAccountTests {
+    static int failures = 0;
+
+    static void AssertTrue(bool cond, string label) {
+        if (!cond) {
+            Console.ErrorWriteLine("[FAIL] " + label);
+            ZanAccountTests.failures = ZanAccountTests.failures + 1;
+        }
+    }
+
+    static string TestRsaPrivatePem() {
+        return "-----BEGIN RSA PRIVATE KEY-----\n"
+            + "MIIEpAIBAAKCAQEAnyxKES8cfS5jSFZ5+UvwWu8uWbcTNal7lIlQ0H2q6JDbrQKZ\n"
+            + "ZBqgOe9jH8yNxVEW8b23ZrfoT0Q521LFIGw5KvoqB5U0U1pNQpH7GJ6a4fkpQJfn\n"
+            + "oe+MN/ihxBTgCGVUZdUbv1TM/KShhQ3z8InZrHn0dODTTWUk6lqpNuH4tVm9MFhn\n"
+            + "nLN4np49o36zTBx/tjS1AVRw+quEJsT0SsFzZWiKR50LD7jHTdCu3JfrsR1uWk6T\n"
+            + "ippGhfUl2huy8oeLWpAXHp3yl1UGKJEt6ks1P2hdZq4pqvhojxe1e8gyF3P2Hx3I\n"
+            + "HQpD5rNGrGJHIkMTTQHpvayhPv5pRHbGKNZqiwIDAQABAoIBABYyQ+XfjvZ56Ihm\n"
+            + "3r1/9HWJ0wnZuMkL6FrPR0C7tYCW6rtWmHNYLy3FDyqZCNASPcPaM+AUF0Yuem72\n"
+            + "PN0HmnU+y2uhR9mzxwBYgQ5u16RZbYI/bKKtV/1aI5zHWHJzRvCoZiUpOyikAI4g\n"
+            + "YvsRDhS6MPe3fl/Vke9IUz5/BoKrV4e6CVp2jCeIImGq88D2Eou1yDAUgtvl7xfn\n"
+            + "y53s+bvvgAYo2GdwjPBfThIglssaeDtulA96TyNwU91d0dnSxe1U5FpQuS05RBHx\n"
+            + "dehIs4z/rY5F3bAoy/Fo9sFe5Y4YtSzaijZtqmmahFB4teOfQJtnLN59cJqejUhb\n"
+            + "vheq/cECgYEA1x/0PlV5fdcsMTHEuNDviGsRNfND/gkWcC0Q3jK33pUQg3oBi5uO\n"
+            + "Fdo4frT6D6173728653+T6Kq4mueSrwUIIcN5F3eL2uUc8pjAASZY1h/VeciF5Mx\n"
+            + "sCRDQUDdtTBNnJU8+96t6WQehCQioYV/+unnAf2gGIc1iScTwGbEOCsCgYEAvWq9\n"
+            + "0yfpe/7RGFrU26R/eX+fpcVo99H9pXkpDIy30wfUJefi2y87ICDeZrzYWa8OWHeu\n"
+            + "xkJtVeILZXl6tjxQ25IiUpi30j4kwwTAdhAWYxFQUkNdryeIiAHQ8qqGWQUddmAC\n"
+            + "KHWafPwur+eZo4e4o/OfySSEyUFnAUFacDEGByECgYBSDJn3fFpOKNduG/FQHEB/\n"
+            + "43Y5AYOZTJYGSun4FZgTiP83Zj1YpgfXRdfuW9BUUnLAr3ly1Fu+u+g5W5qQHpP+\n"
+            + "pAQkabjolTuVvkdsJlTqk0Jd3T4fh8CX0fzk0ny9MqMnabRMzG3AarNI6w9aU7Sw\n"
+            + "Wq4FEFsTf95nZUQfShLk6QKBgQCmOFCCRykOpcuJ6tOWN6Gh1kwb5cO6ja1fk5Zh\n"
+            + "K+94ogsahIZAQA9Ln2xrjdbxxLv7CHP4CXz2+9lyYAs+dmmidXfnMZtGRUBvXvEh\n"
+            + "6fYrU5s/xVwmA7Q9XhKlkN06q1FyesgKB0Hd4lN6C+x4Y/a08WrL0V8xWVJx+I7L\n"
+            + "m0ml4QKBgQDJ97oUF0g/pgGsWleSi2DqE8dsGS0RFSPeyaxfej0z2Dfep/reRZZa\n"
+            + "Yt7bEydonYvJ3xx3qIFhtz9XMGMXQkWfr7ElBs9r4LoPaEqE8uCBDC1wZX9/7FpM\n"
+            + "M9eus88lFcJ5lqKNn14UOTgYGpzjosCaKeL84Cxb35jZmEgtnSRZIQ==\n"
+            + "-----END RSA PRIVATE KEY-----\n";
+    }
+
+    static string TestRsaPublicPem() {
+        return "-----BEGIN PUBLIC KEY-----\n"
+            + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnyxKES8cfS5jSFZ5+Uvw\n"
+            + "Wu8uWbcTNal7lIlQ0H2q6JDbrQKZZBqgOe9jH8yNxVEW8b23ZrfoT0Q521LFIGw5\n"
+            + "KvoqB5U0U1pNQpH7GJ6a4fkpQJfnoe+MN/ihxBTgCGVUZdUbv1TM/KShhQ3z8InZ\n"
+            + "rHn0dODTTWUk6lqpNuH4tVm9MFhnnLN4np49o36zTBx/tjS1AVRw+quEJsT0SsFz\n"
+            + "ZWiKR50LD7jHTdCu3JfrsR1uWk6TippGhfUl2huy8oeLWpAXHp3yl1UGKJEt6ks1\n"
+            + "P2hdZq4pqvhojxe1e8gyF3P2Hx3IHQpD5rNGrGJHIkMTTQHpvayhPv5pRHbGKNZq\n"
+            + "iwIDAQAB\n"
+            + "-----END PUBLIC KEY-----\n";
+    }
+
+    static void TestEntitlementAndSuitePrecedence() {
+        long now = 1766000000L;
+        AccountSession sess = new AccountSession();
+        sess.userId = "u_1001";
+        sess.username = "alice";
+        sess.accessToken = "secret_access_token_value_123456";
+
+        AccountEntitlement officeTrial = new AccountEntitlement();
+        officeTrial.productId = "zan_office";
+        officeTrial.edition = "trial";
+        officeTrial.expiresUnix = now + 86400L * 5L;
+        sess.PutEntitlement(officeTrial);
+
+        AccountEntitlement eff1 = sess.EffectiveEntitlement("zan_office", now);
+        AssertTrue(eff1.edition == "trial" && eff1.status == "trial" && eff1.AllowsFeature("collab"), "office trial active");
+        AccountEntitlement cadDefault = sess.EffectiveEntitlement("zan_cad", now);
+        AssertTrue(cadDefault.edition == "community" && !cadDefault.AllowsFeature("collab"), "cad defaults to community");
+
+        AccountEntitlement suitePro = new AccountEntitlement();
+        suitePro.productId = "zan_suite";
+        suitePro.edition = "pro";
+        suitePro.seats = 3;
+        suitePro.expiresUnix = now + 86400L * 30L;
+        sess.PutEntitlement(suitePro);
+
+        AccountEntitlement effOffice = sess.EffectiveEntitlement("zan_office", now);
+        AccountEntitlement effMind = sess.EffectiveEntitlement("zan_mind", now);
+        AssertTrue(effOffice.edition == "pro" && effOffice.IsCommercialPaid(), "zan_suite upgrades zan_office to pro");
+        AssertTrue(effMind.edition == "pro" && effMind.AllowsFeature("collab"), "zan_suite covers zan_mind");
+
+        AccountEntitlement graceEnt = suitePro.EvaluateAt(suitePro.expiresUnix + 86400L * 2L);
+        AssertTrue(graceEnt.status == "grace" && !graceEnt.readOnlyMode && graceEnt.AllowsFeature("collab"), "7-day grace window active");
+
+        AccountEntitlement expiredEnt = suitePro.EvaluateAt(suitePro.expiresUnix + 86400L * 10L);
+        AssertTrue(expiredEnt.status == "expired" && expiredEnt.readOnlyMode && !expiredEnt.AllowsFeature("edit") && expiredEnt.AllowsFeature("view"), "expired downgrades to read-only");
+
+        string summary = sess.SummaryLine("zan_office", now);
+        AssertTrue(summary.IndexOf("secret_access_token") < 0, "summary line redacts access token");
+    }
+
+    static void TestSignedEntitlementAndAntiRollback() {
+        long now = 1766000000L;
+        RsaKey priv = RsaKey.FromPrivatePem(ZanAccountTests.TestRsaPrivatePem());
+        RsaKey pub = RsaKey.FromPublicPem(ZanAccountTests.TestRsaPublicPem());
+        AssertTrue(priv != null && pub != null, "load test RSA keypair");
+
+        AccountSession sess = new AccountSession();
+        sess.userId = "u_pro_1";
+        sess.username = "prouser";
+        sess.deviceId = "dev_mac_01";
+        sess.accessToken = "tok_signed_123456";
+        AccountEntitlement suitePro = new AccountEntitlement();
+        suitePro.productId = "zan_suite";
+        suitePro.edition = "pro";
+        suitePro.seats = 5;
+        suitePro.expiresUnix = now + 86400L * 30L;
+        sess.PutEntitlement(suitePro);
+
+        string token = AccountEntitlementToken.IssueRs256(sess, priv, 86400L * 7L, 86400L * 3L, now);
+        AssertTrue(token != "", "issue RS256 entitlementToken");
+        sess.entitlementToken = token;
+
+        // 即使内存明文 entitlements 被清空或被篡改，strict 验签后仍恢复为签名内的真实权益
+        sess.entitlements = new Dictionary<string, AccountEntitlement>();
+        AccountEntitlement verified = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
+        AssertTrue(verified.edition == "pro" && verified.seats == 5 && sess.entitlementSignatureValid, "RS256 verified entitlement restores pro");
+
+        // 篡改签名最后 1 字节 -> 强制降级为 community
+        string badSig = token.Substring(0, token.Length - 1)
+            + (token.Substring(token.Length - 1, 1) == "A" ? "B" : "A");
+        sess.entitlementToken = badSig;
+        AccountEntitlement tamperedEnt = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
+        AssertTrue(tamperedEnt.edition == "community" && !sess.entitlementSignatureValid, "tampered RS256 token downgrades to community");
+
+        // 设备 ID 不匹配 -> 降级为 community
+        sess.entitlementToken = token;
+        sess.deviceId = "dev_other_99";
+        AccountEntitlement wrongDev = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
+        AssertTrue(wrongDev.edition == "community", "device mismatch downgrades to community");
+
+        // 超过 offlineUntil 离线宽限期（3 天）-> 降级为 community（需联网重验）
+        sess.deviceId = "dev_mac_01";
+        AccountEntitlement offlineExpired = sess.EffectiveEntitlementVerified("zan_office", now + 86400L * 4L, pub, true);
+        AssertTrue(offlineExpired.edition == "community", "expired offlineUntil downgrades to community");
+
+        // 系统时钟回拨（now < lastVerifiedUnix - 300）-> 拒绝离线宽限
+        sess.RecordVerifiedTime(now + 10000L);
+        AssertTrue(sess.HasClockRollback(now + 1000L), "detect system clock rollback");
+        AccountEntitlement rolledBack = sess.EffectiveEntitlementVerified("zan_office", now + 1000L, pub, true);
+        AssertTrue(rolledBack.edition == "community", "clock rollback forces downgrade to community");
+    }
+
+    static void TestEncryptedSessionStoreAndTamperRejection() {
+        string tmpRoot = Path.Combine("/tmp", "zan_account_test_" + DateTime.GetCurrentUnixMilliseconds().ToString());
+        string localDir = Path.Combine(tmpRoot, "portable_data");
+        try {
+            AccountSession sess = new AccountSession();
+            sess.serverUrl = "https" + "://auth.zan.local";
+            sess.userId = "u_42";
+            sess.username = "bob";
+            sess.displayName = "Bob";
+            sess.tenantId = 7;
+            sess.appId = "zan_office";
+            sess.accessToken = "tok_abc_123456";
+            sess.collabJwt = "jwt_xyz_987654";
+            sess.entitlementToken = "hdr.pay.sig_entitlement";
+            sess.lastVerifiedUnix = 1766001234L;
+            sess.offlineUntilUnix = 1766260434L;
+
+            AccountEntitlement ent = new AccountEntitlement();
+            ent.productId = "zan_office";
+            ent.edition = "pro";
+            sess.PutEntitlement(ent);
+
+            string err = "";
+            bool saved = AccountSessionStore.Save(sess, localDir, false, out err);
+            AssertTrue(saved && err == "", "save encrypted portable session");
+
+            string pFile = AccountSessionStore.ResolvePortablePath(localDir);
+            string rawOnDisk = File.ReadAllText(pFile);
+            AssertTrue(rawOnDisk.StartsWith(AccountSessionStore.EnvelopePrefix), "session file uses AES-256-GCM ZANACC1 envelope");
+            AssertTrue(rawOnDisk.IndexOf("tok_abc_123456") < 0 && rawOnDisk.IndexOf("jwt_xyz_987654") < 0 && rawOnDisk.IndexOf("\"pro\"") < 0, "session file contains no plaintext secrets or edition");
+
+            AccountSession loaded = AccountSessionStore.Load(localDir);
+            AssertTrue(loaded != null && loaded.userId == "u_42" && loaded.tenantId == 7
+                && loaded.ResolveCollabBearer() == "jwt_xyz_987654"
+                && loaded.entitlementToken == "hdr.pay.sig_entitlement"
+                && loaded.lastVerifiedUnix == 1766001234L
+                && loaded.offlineUntilUnix == 1766260434L, "decrypt and load portable session round-trip");
+
+            // 篡改密文文件 1 个字符 -> GCM 认证失败，Load 返回 null
+            string trimmed = rawOnDisk.Trim();
+            int mid = trimmed.Length - 4;
+            string flippedChar = trimmed.Substring(mid, 1) == "A" ? "B" : "A";
+            string corrupted = trimmed.Substring(0, mid) + flippedChar + trimmed.Substring(mid + 1) + "\n";
+            File.WriteAllText(pFile, corrupted);
+            AccountSession rejected = AccountSessionStore.Load(localDir);
+            AssertTrue(rejected == null, "tampered AES-GCM session file rejected");
+
+            AccountSessionStore.Clear(localDir, false);
+            AccountSession cleared = AccountSessionStore.Load(localDir);
+            AssertTrue(cleared == null || cleared.userId != "u_42", "clear portable session");
+        } finally {
+            try {
+                string pFile2 = AccountSessionStore.ResolvePortablePath(localDir);
+                if (File.Exists(pFile2)) { File.Delete(pFile2); }
+            } catch (Exception) { }
+        }
+    }
+
+    static void TestEndpointPolicy() {
+        string err = "";
+        string loopbackUrl = "http" + "://127.0.0.1:8080";
+        string remoteHttps = "https" + "://account.zan.local/api";
+        string remoteHttp = "http" + "://account.zan.local/api";
+        AssertTrue(AccountEndpointPolicy.IsAllowedAuthUrl(loopbackUrl, out err), "loopback http allowed");
+        AssertTrue(AccountEndpointPolicy.IsAllowedAuthUrl(remoteHttps, out err), "remote https allowed");
+        AssertTrue(!AccountEndpointPolicy.IsAllowedAuthUrl(remoteHttp, out err), "remote http blocked by default");
+        AssertTrue(AccountEndpointPolicy.JoinPath("/portal/", "/api/auth/login") == "/portal/api/auth/login", "join path normalizes slashes");
+    }
+
+    static void TestCollabJwtBridge() {
+        long now = 1766000000L;
+        string secret = "zan-suite-shared-jwt-secret-key-0123456789";
+        AccountSession sess = new AccountSession();
+        sess.userId = "u_99";
+        sess.username = "carol";
+        sess.displayName = "Carol";
+        sess.tenantId = 3;
+        AccountEntitlement ent = new AccountEntitlement();
+        ent.productId = "zan_cad";
+        ent.edition = "pro";
+        ent.expiresUnix = now + 86400L * 10L;
+        sess.PutEntitlement(ent);
+
+        string jwt = AccountJwtBridge.IssueCollabJwtHs256(sess, "zan_cad", secret, 3600L, now);
+        AssertTrue(jwt != "", "issue HS256 collab JWT");
+
+        string uid = "";
+        string name = "";
+        string edition = "";
+        int tenantId = 0;
+        string err = "";
+        bool ok = AccountJwtBridge.VerifyCollabJwtHs256(jwt, secret, "zan_cad", now + 60L, out uid, out name, out edition, out tenantId, out err);
+        AssertTrue(ok && uid == "u_99" && name == "Carol" && edition == "pro" && tenantId == 3, "verify HS256 collab JWT");
+
+        bool wrongAud = AccountJwtBridge.VerifyCollabJwtHs256(jwt, secret, "zan_mind", now + 60L, out uid, out name, out edition, out tenantId, out err);
+        AssertTrue(!wrongAud, "reject mismatched audience");
+
+        bool expired = AccountJwtBridge.VerifyCollabJwtHs256(jwt, secret, "zan_cad", now + 4000L, out uid, out name, out edition, out tenantId, out err);
+        AssertTrue(!expired, "reject expired JWT");
+
+        bool tampered = AccountJwtBridge.VerifyCollabJwtHs256(jwt + "x", secret, "zan_cad", now + 60L, out uid, out name, out edition, out tenantId, out err);
+        AssertTrue(!tampered, "reject tampered JWT");
+    }
+
+    static void TestMvcContractAndVerifyEntitlement() {
+        string bearer = MvcAccountContract.ExtractBearerOrCookie("Bearer mvc_tok_123", "zan_sid=cookie_tok", "zan_sid");
+        AssertTrue(bearer == "mvc_tok_123", "prefer Authorization Bearer");
+        string cookie = MvcAccountContract.ExtractBearerOrCookie("", "foo=1; zan_sid=cookie_tok_456; bar=2", "zan_sid");
+        AssertTrue(cookie == "cookie_tok_456", "fallback to MVC cookie");
+
+        string srvUrl = "https" + "://www.zan.local";
+        string mvcOkJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"token\":\"mvc_aes_gcm_tok\",\"uid\":\"101\",\"tenantId\":2,\"collabJwt\":\"hdr.pay.sig\",\"entitlementToken\":\"rs256.tok.1\",\"serverUnix\":1766005000,\"offlineUntil\":1766264200}}";
+        AccountLoginResult r1 = MvcAccountContract.ParseLoginResponse(200, mvcOkJson, srvUrl, "zan_office", "dev1", "alice", "zan_sid");
+        AssertTrue(r1.ok && r1.session != null && r1.session.accessToken == "mvc_aes_gcm_tok"
+            && r1.session.entitlementToken == "rs256.tok.1"
+            && r1.session.offlineUntilUnix == 1766264200L, "parse Zan.Mvc login envelope with entitlementToken");
+
+        string mvcMfaJson = "{\"code\":\"1004\",\"msg\":\"mfa_required: 请输入动态验证码\"}";
+        AccountLoginResult r2 = MvcAccountContract.ParseLoginResponse(401, mvcMfaJson, srvUrl, "zan_office", "dev1", "alice", "zan_sid");
+        AssertTrue(!r2.ok && r2.mfaRequired && r2.errorCode == "1004", "detect Zan.Mvc MFA challenge");
+
+        string meJson = "{\"code\":\"0000\",\"data\":{\"uid\":\"101\",\"tenantId\":2,\"activeTenantId\":5,\"entitlements\":{\"zan_mind\":{\"edition\":\"enterprise\",\"seats\":10}}}}";
+        string mergeErr = "";
+        bool merged = MvcAccountContract.MergeMeResponse(r1.session, 200, meJson, out mergeErr);
+        AssertTrue(merged && r1.session.activeTenantId == 5 && r1.session.EffectiveEntitlement("zan_mind", 1766000000L).edition == "enterprise", "merge Zan.Mvc /api/auth/me response");
+
+        string verifyOkJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"allowed\":true,\"edition\":\"pro\",\"reason\":\"verified\",\"entitlementToken\":\"rs256.tok.2\",\"serverUnix\":1766009999,\"offlineUntil\":1766269199}}";
+        AccountEntitlementVerifyResult vr1 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyOkJson, "zan_office", "collab", r1.session);
+        AssertTrue(vr1.ok && vr1.allowed && vr1.verifiedOnline && vr1.edition == "pro"
+            && r1.session.entitlementToken == "rs256.tok.2"
+            && r1.session.lastVerifiedUnix >= 1766009999L, "parse /api/auth/entitlements/verify allow response");
+
+        string verifyDenyJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"allowed\":false,\"edition\":\"community\",\"reason\":\"需要 Pro 订阅\"}}";
+        AccountEntitlementVerifyResult vr2 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyDenyJson, "zan_cad", "ai", r1.session);
+        AssertTrue(vr2.ok && !vr2.allowed && vr2.reason == "需要 Pro 订阅", "parse /api/auth/entitlements/verify deny response");
+
+        AssertTrue(AccountEntitlementGuard.IsFreeCoreFeature("view") && AccountEntitlementGuard.IsFreeCoreFeature("edit") && AccountEntitlementGuard.IsFreeCoreFeature("export_pdf"), "core features free offline");
+        AssertTrue(!AccountEntitlementGuard.IsFreeCoreFeature("collab") && !AccountEntitlementGuard.IsFreeCoreFeature("ai") && !AccountEntitlementGuard.IsFreeCoreFeature("cloud_sync"), "commercial features require entitlement");
+    }
+
+    static void TestReleaseConfigBrandingAndLockedServer() {
+        string json = "{"
+            + "\"appTitle\":\"Acme CAD 企业版\","
+            + "\"brandName\":\"Acme 套件\","
+            + "\"vendorName\":\"Acme Corp\","
+            + "\"accountServerUrl\":\"https" + "://auth.acme.internal\","
+            + "\"collabServerUrl\":\"wss" + "://collab.acme.internal/ws\","
+            + "\"entitlementPublicKeyPem\":" + "\"" + ZanAccountTests.TestRsaPublicPem().Replace("\n", "\\n") + "\","
+            + "\"allowCustomServer\":false,"
+            + "\"allowExternalOverride\":false"
+            + "}";
+        AccountReleaseConfig cfg = AccountReleaseConfig.ParseJson(json);
+        cfg.fromEmbedded = true;
+        AssertTrue(cfg.ResolveAppTitle("ZanCAD") == "Acme CAD 企业版", "release config resolves custom appTitle");
+        AssertTrue(cfg.ResolveBrandName("Zan 套件") == "Acme 套件", "release config resolves custom brandName");
+        AssertTrue(cfg.ResolveAccountServerUrl("") == ("https" + "://auth.acme.internal"), "release config resolves baked accountServerUrl");
+        AssertTrue(cfg.ResolveCollabServerUrl("") == ("wss" + "://collab.acme.internal/ws"), "release config resolves baked collabServerUrl");
+        AssertTrue(cfg.IsServerLocked(), "baked server with allowCustomServer=false locks server input");
+
+        AccountReleaseConfig.SetOverrideForTest(cfg);
+        RsaKey pub = AccountEntitlementToken.LoadConfiguredPublicKey();
+        AssertTrue(pub != null, "LoadConfiguredPublicKey loads baked RS256 PEM from release config");
+        AccountReleaseConfig.ResetCache();
+    }
+
+    static int Main() {
+        ZanAccountTests.TestEntitlementAndSuitePrecedence();
+        ZanAccountTests.TestSignedEntitlementAndAntiRollback();
+        ZanAccountTests.TestEncryptedSessionStoreAndTamperRejection();
+        ZanAccountTests.TestEndpointPolicy();
+        ZanAccountTests.TestCollabJwtBridge();
+        ZanAccountTests.TestMvcContractAndVerifyEntitlement();
+        ZanAccountTests.TestReleaseConfigBrandingAndLockedServer();
+        if (ZanAccountTests.failures > 0) {
+            Console.ErrorWriteLine("[Zan.Account] FAILED: " + ZanAccountTests.failures.ToString() + " assertions");
+            return 1;
+        }
+        Console.WriteLine("[Zan.Account] PASS: all tests passed");
+        return 0;
+    }
+}

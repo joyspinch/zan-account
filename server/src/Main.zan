@@ -1,0 +1,30 @@
+using System;
+using Zan.Data;
+using Zan.Data.Orm;
+using Zan.Mvc.Api;
+using Zan.Mvc.Core;
+
+namespace Zan.Account.Server;
+
+// ZanAccountServer 入口：纯 Zan + Zan.Mvc 驱动的独立可私有化部署统一商业账号与权益授权中心。
+public class Program {
+    static async bool AfterSchemaSeed(IDbConnection db) {
+        return await AccountEntitlementService.SeedDefaultsAsync(db);
+    }
+
+    static async int Main() {
+        // 确保按需编译加载器包含 Zan.Mvc.Api.AuthController 与本地 EntitlementAdminController 路由。
+        string _ctrlAuth = typeof(AuthController).Name;
+        string _ctrlAdmin = typeof(EntitlementAdminController).Name;
+
+        AccountEntitlementService.InitKeys();
+        Boot.EnableCsrf(false);
+        Boot.RequireDataReady();
+        Schema.AddModel(Meta.For<AccountEntitlementRecord>());
+        Boot.OnAfterSchema(Program.AfterSchemaSeed);
+        Boot.OnAuthPayloadWriter(AccountEntitlementService.OnAuthPayloadWriter);
+        Boot.OnAuthEntitlementVerify(AccountEntitlementService.OnAuthEntitlementVerify);
+        Boot.OnAuthPublicKey(AccountEntitlementService.OnAuthPublicKey);
+        return await Boot.Run();
+    }
+}

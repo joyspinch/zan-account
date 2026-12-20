@@ -1,0 +1,326 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Account;
+using Zan.Data;
+using Zan.Data.Orm;
+using Zan.Json;
+using Zan.Mvc.Core;
+using Zan.Mvc.Model;
+using Zan.Mvc.Security;
+using Zan.Security.Cryptography;
+using Zan.Web;
+
+namespace Zan.Account.Server;
+
+// 商业账号与权益签发核心服务：
+//   - 持久化在 Zan.Mvc 的 SQLite / SQL 数据库（sys_user + account_entitlement）；
+//   - 使用 RSA 私钥签发 RS256 entitlementToken（客户端可用内置公钥离线验签）；
+//   - 使用共享密钥签发 HS256 collabJwt（Zan.Collab WebSocket 协同服务无状态验签）。
+public static class AccountEntitlementService {
+    private static RsaKey privateKey = null;
+    private static string publicKeyPem = "";
+    private static string collabSecret = "";
+    private static long tokenTtlSeconds = 7L * 86400L;
+    private static long offlineGraceSeconds = 3L * 86400L;
+    private static bool keysLoaded = false;
+
+    public static void InitKeys() {
+        if (keysLoaded) { return; }
+        keysLoaded = true;
+
+        string privPath = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_RSA_KEY_FILE");
+        if (privPath == null || privPath.Trim() == "") {
+            privPath = "/tmp/zan_dev_entitlement_priv.pem";
+        }
+        string pubPath = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_RSA_PUB_FILE");
+        if (pubPath == null || pubPath.Trim() == "") {
+            pubPath = "/tmp/zan_dev_entitlement_pub.pem";
+        }
+
+        if (File.Exists(privPath.Trim())) {
+            try {
+                string privPem = File.ReadAllText(privPath.Trim());
+                privateKey = RsaKey.FromPrivatePem(privPem);
+                Console.WriteLine("[zan-account-server] loaded RSA private key: " + privPath.Trim());
+            } catch (Exception ex) {
+                Console.WriteLine("[zan-account-server][warn] failed to load RSA private key: " + ex.Message);
+            }
+        } else {
+            Console.WriteLine("[zan-account-server][warn] RSA private key not found: " + privPath.Trim());
+        }
+
+        if (File.Exists(pubPath.Trim())) {
+            try {
+                publicKeyPem = File.ReadAllText(pubPath.Trim()).Trim();
+                Console.WriteLine("[zan-account-server] loaded RSA public key: " + pubPath.Trim());
+            } catch (Exception ex) {
+                Console.WriteLine("[zan-account-server][warn] failed to load RSA public key: " + ex.Message);
+            }
+        }
+
+        string sec = Environment.GetEnvironmentVariable("ZAN_COLLAB_JWT_SECRET");
+        if (sec == null || sec.Trim().Length < 16) {
+            sec = "zan-dev-collab-secret";
+        }
+        collabSecret = sec.Trim();
+    }
+
+    public static bool HasSigningKey() {
+        InitKeys();
+        return privateKey != null && privateKey.HasPrivateKey();
+    }
+
+    public static string GetPublicKeyPem() {
+        InitKeys();
+        return publicKeyPem;
+    }
+
+    // 幂等初始化默认演示账号与商业权益（私有化生产部署可通过 ZAN_ACCOUNT_SKIP_DEMO_SEED=1 关闭演示账号）。
+    public static async bool SeedDefaultsAsync(IDbConnection db) {
+        if (db == null) { return false; }
+        IZanSql orm = ZanSql.FromConnection(db);
+        long now = WebApp.NowSeconds();
+
+        SysUser adminUser = await orm.Select<SysUser>()
+            .Where(u => u.username == "admin")
+            .FirstAsync();
+        if (adminUser != null && adminUser.id > 0) {
+            await UpsertEntitlementAsync(db, adminUser.id, "zan_suite", "enterprise", "active", 100, 0L);
+        }
+
+        string skipDemo = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_SKIP_DEMO_SEED");
+        if (skipDemo != null && (skipDemo.Trim() == "1" || skipDemo.Trim().ToLower() == "true")) {
+            return true;
+        }
+
+        int demoId = await EnsureUserAsync(orm, "demo", "123456", "演示专业版用户", "demo@zan.local", now);
+        if (demoId > 0) {
+            await UpsertEntitlementAsync(db, demoId, "zan_suite", "pro", "active", 10, now + 365L * 86400L);
+        }
+
+        int freeId = await EnsureUserAsync(orm, "free", "123456", "社区版体验用户", "free@zan.local", now);
+        if (freeId > 0) {
+            await UpsertEntitlementAsync(db, freeId, "zan_suite", "community", "active", 1, 0L);
+        }
+        return true;
+    }
+
+    private static async int EnsureUserAsync(IZanSql orm, string username, string rawPassword, string nickname, string email, long now) {
+        SysUser existing = await orm.Select<SysUser>()
+            .Where(u => u.tenantId == 0 && u.username == username)
+            .FirstAsync();
+        if (existing != null && existing.id > 0) {
+            return existing.id;
+        }
+        SysUser u = new SysUser();
+        u.tenantId = 0;
+        u.username = username;
+        u.passwordHash = AuthUser.NewHash(rawPassword);
+        u.nickname = nickname;
+        u.email = email;
+        u.mobile = "";
+        u.departmentId = 0;
+        u.status = AuthUser.Active;
+        u.isSuper = 0;
+        u.userType = 0;
+        u.tokenVersion = 1;
+        u.mfaEnabled = 0;
+        u.mfaSecretEnc = "";
+        u.mfaRecoveryHashes = "";
+        u.createdAt = now;
+        u.updatedAt = now;
+        int id = await orm.Insert<SysUser>(u).ExecuteIdentityAsync();
+        return id;
+    }
+
+    public static async bool UpsertEntitlementAsync(IDbConnection db, int userId, string productId,
+        string edition, string status, int seats, long expiresUnix) {
+        if (db == null || userId <= 0) { return false; }
+        string pid = productId == null ? "zan_suite" : productId.Trim().ToLower();
+        if (pid == "") { pid = "zan_suite"; }
+        string ed = edition == null ? "community" : edition.Trim().ToLower();
+        if (!AccountEntitlement.IsValidEdition(ed)) { ed = "community"; }
+        string st = (status == null || status.Trim() == "") ? "active" : status.Trim().ToLower();
+        int stSeats = seats > 0 ? seats : 1;
+        long now = WebApp.NowSeconds();
+
+        IZanSql orm = ZanSql.FromConnection(db);
+        AccountEntitlementRecord existing = await orm.Select<AccountEntitlementRecord>()
+            .Where(r => r.userId == userId && r.productId == pid)
+            .FirstAsync();
+        if (existing != null && existing.id > 0) {
+            existing.edition = ed;
+            existing.status = st;
+            existing.seats = stSeats;
+            existing.expiresUnix = expiresUnix;
+            existing.updatedAt = now;
+            int _aff = await orm.Update<AccountEntitlementRecord>()
+                .Set(r => r.edition, ed)
+                .Set(r => r.status, st)
+                .Set(r => r.seats, stSeats)
+                .Set(r => r.expiresUnix, expiresUnix)
+                .Set(r => r.updatedAt, now)
+                .Where(r => r.id == existing.id)
+                .ExecuteAffrowsAsync();
+            return true;
+        }
+
+        AccountEntitlementRecord rec = new AccountEntitlementRecord();
+        rec.userId = userId;
+        rec.productId = pid;
+        rec.edition = ed;
+        rec.status = st;
+        rec.seats = stSeats;
+        rec.issuedUnix = now;
+        rec.expiresUnix = expiresUnix;
+        rec.updatedAt = now;
+        int _ins = await orm.Insert<AccountEntitlementRecord>(rec).ExecuteIdentityAsync();
+        return _ins > 0;
+    }
+
+    public static async AccountSession BuildSessionForUserAsync(IDbConnection db, string uid, string deviceId) {
+        AccountSession sess = new AccountSession();
+        sess.userId = uid == null ? "" : uid.Trim();
+        sess.deviceId = deviceId == null ? "" : deviceId.Trim();
+        if (db == null || sess.userId == "") { return sess; }
+
+        int uidInt = Filter.ToInt(sess.userId, 0);
+        if (uidInt <= 0) { return sess; }
+
+        IZanSql orm = ZanSql.FromConnection(db);
+        SysUser user = await orm.Select<SysUser>().WherePk(uidInt).FirstAsync();
+        if (user != null) {
+            sess.username = user.username != null ? user.username : "";
+            sess.displayName = (user.nickname != null && user.nickname.Trim() != "")
+                ? user.nickname.Trim()
+                : sess.username;
+            sess.tenantId = user.tenantId;
+            sess.activeTenantId = user.tenantId;
+        }
+
+        List<AccountEntitlementRecord> rows = await orm.Select<AccountEntitlementRecord>()
+            .Where(r => r.userId == uidInt)
+            .ToListAsync();
+        if (rows != null) {
+            for (int i = 0; i < rows.Count; i = i + 1) {
+                AccountEntitlementRecord r = rows[i];
+                if (r == null || r.productId == null || r.productId.Trim() == "") { continue; }
+                AccountEntitlement ent = new AccountEntitlement();
+                ent.productId = r.productId.Trim().ToLower();
+                ent.edition = r.edition != null ? r.edition.Trim().ToLower() : "community";
+                ent.status = r.status != null ? r.status.Trim().ToLower() : "active";
+                ent.seats = r.seats > 0 ? r.seats : 1;
+                ent.issuedUnix = r.issuedUnix;
+                ent.expiresUnix = r.expiresUnix;
+                sess.PutEntitlement(ent);
+            }
+        }
+        return sess;
+    }
+
+    private static string BuildEntitlementsMapJson(AccountSession sess) {
+        JsonValue entObj = JsonValue.NewObject();
+        if (sess != null && sess.entitlements != null) {
+            List<string> keys = sess.entitlements.Keys;
+            for (int i = 0; i < keys.Count; i = i + 1) {
+                string k = keys[i];
+                AccountEntitlement v = null;
+                if (sess.entitlements.TryGetValue(k, out v) && v != null) {
+                    entObj.Put(k, v.ToJsonValue());
+                }
+            }
+        }
+        return entObj.ToJson();
+    }
+
+    // MvcHooks.OnAuthPayloadWriter 回调：为 /api/auth/login 与 /api/auth/me 注入 RS256 权益令牌 + HS256 协同 JWT。
+    public static async void OnAuthPayloadWriter(IDbConnection db, HttpContext ctx, string uid, TenantScope scope, string action, JsonWriter writer) {
+        InitKeys();
+        if (writer == null || uid == null || uid.Trim() == "") { return; }
+
+        string deviceId = "";
+        string productId = "";
+        if (ctx != null) {
+            deviceId = ctx.Header("X-Device-Id").Trim();
+            productId = ctx.Header("X-Product-Id").Trim().ToLower();
+        }
+        if (productId == "") { productId = "zan_suite"; }
+
+        AccountSession sess = await BuildSessionForUserAsync(db, uid, deviceId);
+        long now = WebApp.NowSeconds();
+        long offlineUntil = now + offlineGraceSeconds;
+
+        if (action == "login") {
+            writer.WriteProperty("uid", sess.userId);
+        }
+        writer.WriteProperty("username", sess.username);
+        writer.WriteProperty("displayName", sess.displayName);
+        writer.WriteProperty("offlineUntil", offlineUntil);
+
+        if (privateKey != null && privateKey.HasPrivateKey()) {
+            string etok = AccountEntitlementToken.IssueRs256(sess, privateKey, tokenTtlSeconds, offlineGraceSeconds, now);
+            if (etok != "") {
+                writer.WriteProperty("entitlementToken", etok);
+            }
+        }
+        if (collabSecret != "" && collabSecret.Length >= 16) {
+            string cjwt = AccountJwtBridge.IssueCollabJwtHs256(sess, productId, collabSecret, 86400L, now);
+            if (cjwt != "") {
+                writer.WriteProperty("collabJwt", cjwt);
+            }
+        }
+        writer.WriteRawProperty("entitlements", BuildEntitlementsMapJson(sess));
+    }
+
+    // MvcHooks.OnAuthEntitlementVerify 回调：实时校验 POST /api/auth/entitlements/verify 并续签 RS256 权益令牌。
+    public static async bool OnAuthEntitlementVerify(IDbConnection db, HttpContext ctx, string uid, TenantScope scope,
+        string product, string feature, string deviceId, JsonWriter writer) {
+        InitKeys();
+        if (writer == null) { return false; }
+
+        string pid = (product == null || product.Trim() == "") ? "zan_suite" : product.Trim().ToLower();
+        string feat = feature == null ? "" : feature.Trim().ToLower();
+        string dev = deviceId == null ? "" : deviceId.Trim();
+        if (dev == "" && ctx != null) { dev = ctx.Header("X-Device-Id").Trim(); }
+
+        AccountSession sess = await BuildSessionForUserAsync(db, uid, dev);
+        long now = WebApp.NowSeconds();
+        long offlineUntil = now + offlineGraceSeconds;
+        AccountEntitlement eff = sess.EffectiveEntitlement(pid, now);
+        bool allowed = feat == "" ? true : eff.AllowsFeature(feat);
+        string reason = allowed
+            ? ("服务端已核验商业权益: " + eff.edition)
+            : ("当前版本（" + eff.edition + "）未包含商业功能: " + feat);
+
+        writer.WriteProperty("allowed", allowed);
+        writer.WriteProperty("product", pid);
+        writer.WriteProperty("feature", feat);
+        writer.WriteProperty("edition", eff.edition);
+        writer.WriteProperty("status", eff.status);
+        writer.WriteProperty("reason", reason);
+        writer.WriteProperty("serverUnix", now);
+        writer.WriteProperty("offlineUntil", offlineUntil);
+
+        if (privateKey != null && privateKey.HasPrivateKey()) {
+            string etok = AccountEntitlementToken.IssueRs256(sess, privateKey, tokenTtlSeconds, offlineGraceSeconds, now);
+            if (etok != "") {
+                writer.WriteProperty("entitlementToken", etok);
+            }
+        }
+        if (collabSecret != "" && collabSecret.Length >= 16) {
+            string cjwt = AccountJwtBridge.IssueCollabJwtHs256(sess, pid, collabSecret, 86400L, now);
+            if (cjwt != "") {
+                writer.WriteProperty("collabJwt", cjwt);
+            }
+        }
+        writer.WriteRawProperty("entitlements", BuildEntitlementsMapJson(sess));
+        return true;
+    }
+
+    // MvcHooks.OnAuthPublicKey 回调：向客户端或运维暴露 RS256 验签公钥。
+    public static async string OnAuthPublicKey(IDbConnection db, HttpContext ctx) {
+        InitKeys();
+        return publicKeyPem;
+    }
+}

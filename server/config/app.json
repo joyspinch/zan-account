@@ -1,0 +1,53 @@
+{
+  "server": {
+    "name": "ZanAccountServer",
+    "env": "development",
+    "mode": "api",
+    "host": "127.0.0.1",
+    "port": 8788,
+    "apiPrefix": "/api"
+  },
+  "database": {
+    "driver": "sqlite",
+    "sqlitePath": "data/zan_account.db",
+    "poolSize": 4
+  },
+  "worker": {
+    "count": 1,
+    "daemon": false
+  },
+  "log": {
+    "access": true,
+    "dir": "logs",
+    "debug": false
+  },
+  "metrics": {
+    "enabled": false
+  },
+  "job": {
+    "enabled": false
+  },
+  "cluster": {
+    "enabled": false
+  },
+  "cache": {
+    "driver": "memory"
+  },
+  "auth": {
+    "secret": "zan-account-server-dev-secret-key-2026-change-in-prod",
+    "bootstrapPassword": "admin-bootstrap-2026",
+    "iter": 10000,
+    "cookieName": "zan_sid",
+    "headerName": "Authorization",
+    "bearerScheme": "Bearer ",
+    "ttlSeconds": 604800
+  },
+  "cors": {
+    "enabled": true,
+    "allowOrigin": "*",
+    "allowMethods": "GET, POST, PUT, DELETE, OPTIONS",
+    "allowHeaders": "Authorization, Content-Type, X-Device-Id, X-Product-Id",
+    "allowCredentials": false,
+    "maxAge": 3600
+  }
+}

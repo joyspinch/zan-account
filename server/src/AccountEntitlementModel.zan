@@ -1,0 +1,28 @@
+using System;
+using Zan.Data.Orm;
+
+namespace Zan.Account.Server;
+
+// 商业权益持久化记录（SQLite / MySQL / PostgreSQL 通用 ORM 表）。
+[Table(Name = "account_entitlement")]
+[Index(Name = "ux_account_entitlement_user_prod", Fields = "userId,productId", IsUnique = true)]
+public class AccountEntitlementRecord {
+    [Column(IsIdentity = true)]
+    public int id;
+
+    public int userId;
+
+    [Column(StringLength = 64, IsNullable = false)]
+    public string productId;
+
+    [Column(StringLength = 32, IsNullable = false)]
+    public string edition;
+
+    [Column(StringLength = 32, IsNullable = false)]
+    public string status;
+
+    public int seats;
+    public long issuedUnix;
+    public long expiresUnix;
+    public long updatedAt;
+}

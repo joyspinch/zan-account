@@ -1,0 +1,202 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Json;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 服务端 RS256 签名权益令牌解析结果。
+public class AccountEntitlementClaims {
+    public bool valid;
+    public string error;
+    public string userId;
+    public string deviceId;
+    public long issuedUnix;
+    public long expiresUnix;
+    public long offlineUntilUnix;
+    public int version;
+    public Dictionary<string, AccountEntitlement> entitlements;
+
+    public AccountEntitlementClaims() {
+        this.valid = false;
+        this.error = "";
+        this.userId = "";
+        this.deviceId = "";
+        this.issuedUnix = 0L;
+        this.expiresUnix = 0L;
+        this.offlineUntilUnix = 0L;
+        this.version = 1;
+        this.entitlements = new Dictionary<string, AccountEntitlement>();
+    }
+
+    public static AccountEntitlementClaims Failure(string err) {
+        AccountEntitlementClaims c = new AccountEntitlementClaims();
+        c.valid = false;
+        c.error = err == null ? "invalid_entitlement_token" : err;
+        return c;
+    }
+}
+
+// 商业权益非对称签名与反时间回拨保护：
+//   - 服务端使用 RSA 私钥签发 RS256 JWT（entitlementToken），客户端仅持有公钥即可验签；
+//   - 篡改本地权益等级/到期时间或伪造无签名 JSON 时，验签直接失败并降级为 community；
+//   - 结合单调递增的 lastVerifiedUnix 水位线，检测系统时间回拨并拒绝离线宽限。
+public static class AccountEntitlementToken {
+    public const string TokenIssuer = "zan-account";
+    public const string TokenAudience = "zan-entitlement";
+    public const long ClockRollbackToleranceSeconds = 300L;
+
+    public static bool IsClockRolledBack(long nowUnix, long lastVerifiedUnix) {
+        if (lastVerifiedUnix <= 0L || nowUnix <= 0L) { return false; }
+        return (nowUnix + AccountEntitlementToken.ClockRollbackToleranceSeconds) < lastVerifiedUnix;
+    }
+
+    // 加载客户端信任的权益验签公钥：优先使用编译期内嵌/私有化发布配置，未锁定时回退环境变量。
+    public static RsaKey LoadConfiguredPublicKey() {
+        AccountReleaseConfig cfg = AccountReleaseConfig.Current();
+        if (cfg != null) {
+            RsaKey fromCfg = cfg.LoadEntitlementPublicKey();
+            if (fromCfg != null) { return fromCfg; }
+            if (cfg.fromEmbedded && !cfg.allowExternalOverride) {
+                return null;
+            }
+        }
+        string pem = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_PEM");
+        if (pem != null && pem.Trim() != "") {
+            RsaKey k = RsaKey.FromPublicPem(pem.Replace("\\n", "\n"));
+            if (k != null) { return k; }
+        }
+        string pemFile = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_FILE");
+        if (pemFile != null && pemFile.Trim() != "" && File.Exists(pemFile.Trim())) {
+            try {
+                string raw = File.ReadAllText(pemFile.Trim());
+                return RsaKey.FromPublicPem(raw);
+            } catch (Exception) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    // 供服务端（Zan.Mvc / 授权中心）使用 RSA 私钥签发 RS256 商业权益令牌。
+    public static string IssueRs256(AccountSession session, RsaKey privateKey,
+        long ttlSeconds, long offlineGraceSeconds, long nowUnix) {
+        if (session == null || privateKey == null || !privateKey.HasPrivateKey()) { return ""; }
+        if (session.userId == null || session.userId.Trim() == "") { return ""; }
+        long iat = nowUnix > 0L ? nowUnix : (DateTime.GetCurrentUnixMilliseconds() / 1000L);
+        long ttl = ttlSeconds > 0L ? ttlSeconds : (7L * 86400L);
+        long offlineGrace = offlineGraceSeconds > 0L ? offlineGraceSeconds : (3L * 86400L);
+        if (offlineGrace > ttl) { offlineGrace = ttl; }
+
+        JsonValue payload = JsonValue.NewObject();
+        payload.PutStr("iss", AccountEntitlementToken.TokenIssuer);
+        payload.PutStr("aud", AccountEntitlementToken.TokenAudience);
+        payload.PutStr("sub", session.userId.Trim());
+        if (session.deviceId != null && session.deviceId.Trim() != "") {
+            payload.PutStr("deviceId", session.deviceId.Trim());
+        }
+        payload.PutInt("iat", iat);
+        payload.PutInt("exp", iat + ttl);
+        payload.PutInt("offlineUntil", iat + offlineGrace);
+        payload.PutInt("ver", 1L);
+
+        JsonValue entObj = JsonValue.NewObject();
+        if (session.entitlements != null) {
+            List<string> keys = session.entitlements.Keys;
+            for (int i = 0; i < keys.Count; i = i + 1) {
+                string k = keys[i];
+                AccountEntitlement v = null;
+                if (session.entitlements.TryGetValue(k, out v) && v != null) {
+                    entObj.Put(k, v.ToJsonValue());
+                }
+            }
+        }
+        payload.Put("entitlements", entObj);
+        return Jwt.CreateRs256(payload.ToJson(), privateKey);
+    }
+
+    // 客户端严格校验 RS256 权益令牌：校验算法/签名/iss/aud/exp/sub/deviceId 并提取签名覆盖的权益映射。
+    public static AccountEntitlementClaims VerifyRs256(string token, RsaKey publicKey,
+        string expectedUserId, string expectedDeviceId, long nowUnix) {
+        if (token == null || token.Trim() == "") {
+            return AccountEntitlementClaims.Failure("缺少签名权益令牌");
+        }
+        if (publicKey == null) {
+            return AccountEntitlementClaims.Failure("缺少权益验签公钥");
+        }
+        long now = nowUnix > 0L ? nowUnix : (DateTime.GetCurrentUnixMilliseconds() / 1000L);
+        JwtToken parsed = Jwt.ParseRs256(token.Trim(), publicKey, now,
+            AccountEntitlementToken.TokenIssuer, AccountEntitlementToken.TokenAudience);
+        if (parsed == null || !parsed.valid) {
+            string reason = (parsed != null && parsed.error != null && parsed.error != "")
+                ? parsed.error
+                : "签名校验失败";
+            return AccountEntitlementClaims.Failure("权益令牌验签失败: " + reason);
+        }
+
+        JsonValue root = null;
+        try {
+            root = JsonValue.Parse(parsed.payloadJson);
+        } catch (Exception) {
+            return AccountEntitlementClaims.Failure("权益令牌载荷 JSON 无效");
+        }
+        if (root == null || !root.IsObject()) {
+            return AccountEntitlementClaims.Failure("权益令牌载荷不是对象");
+        }
+
+        string sub = root.Str("sub", "").Trim();
+        if (sub == "") {
+            return AccountEntitlementClaims.Failure("权益令牌缺少主体 sub");
+        }
+        if (expectedUserId != null && expectedUserId.Trim() != "" && sub != expectedUserId.Trim()) {
+            return AccountEntitlementClaims.Failure("权益令牌用户不匹配");
+        }
+
+        string tokDevice = root.Str("deviceId", "").Trim();
+        if (tokDevice != "" && expectedDeviceId != null && expectedDeviceId.Trim() != ""
+            && tokDevice != expectedDeviceId.Trim()) {
+            return AccountEntitlementClaims.Failure("权益令牌绑定设备不匹配");
+        }
+
+        long iat = root.Long("iat", 0L);
+        long exp = root.Long("exp", 0L);
+        long offlineUntil = root.Long("offlineUntil", 0L);
+        if (offlineUntil <= 0L) { offlineUntil = exp; }
+
+        AccountEntitlementClaims claims = new AccountEntitlementClaims();
+        claims.valid = true;
+        claims.userId = sub;
+        claims.deviceId = tokDevice;
+        claims.issuedUnix = iat;
+        claims.expiresUnix = exp;
+        claims.offlineUntilUnix = offlineUntil;
+        claims.version = root.Int("ver", 1);
+
+        JsonValue entMap = root.Get("entitlements");
+        if (entMap != null && entMap.IsObject()) {
+            int n = entMap.Count();
+            for (int i = 0; i < n; i = i + 1) {
+                string k = entMap.KeyAt(i);
+                JsonValue v = entMap.ValAt(i);
+                if (k != null && k != "" && v != null && v.IsObject()) {
+                    AccountEntitlement ent = AccountEntitlement.FromJsonValue(k, v);
+                    claims.entitlements[ent.productId] = ent;
+                }
+            }
+        }
+        return claims;
+    }
+
+    public static AccountEntitlementClaims VerifyRs256Pem(string token, string publicPem,
+        string expectedUserId, string expectedDeviceId, long nowUnix) {
+        if (publicPem == null || publicPem.Trim() == "") {
+            return AccountEntitlementClaims.Failure("公钥 PEM 为空");
+        }
+        RsaKey key = RsaKey.FromPublicPem(publicPem);
+        if (key == null) {
+            return AccountEntitlementClaims.Failure("公钥 PEM 解析失败");
+        }
+        return AccountEntitlementToken.VerifyRs256(token, key, expectedUserId, expectedDeviceId, nowUnix);
+    }
+}

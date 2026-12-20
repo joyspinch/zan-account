@@ -1,0 +1,99 @@
+using System;
+
+namespace Zan.Account;
+
+// 认证服务端点 URL 解析与传输安全策略：默认强制非回环地址使用 HTTPS，防止凭据明文传输。
+public static class AccountEndpointPolicy {
+    public static bool IsLoopbackHost(string host) {
+        if (host == null) { return false; }
+        string lo = host.Trim().ToLower();
+        return lo == "localhost" || lo == "127.0.0.1" || lo == "::1" || lo == "[::1]";
+    }
+
+    public static bool ParseHttpUrl(string url, out bool useTls, out string host, out int port, out string basePath) {
+        useTls = false;
+        host = "";
+        port = 80;
+        basePath = "";
+        if (url == null) { return false; }
+        string s = url.Trim();
+        string lo = s.ToLower();
+        string rest = "";
+        if (lo.StartsWith("https://")) {
+            useTls = true;
+            port = 443;
+            rest = s.Substring(8);
+        } else if (lo.StartsWith("http://")) {
+            useTls = false;
+            port = 80;
+            rest = s.Substring(7);
+        } else {
+            return false;
+        }
+        int slash = rest.IndexOf("/");
+        string authority = slash >= 0 ? rest.Substring(0, slash) : rest;
+        basePath = slash >= 0 ? rest.Substring(slash) : "";
+        while (basePath.EndsWith("/")) {
+            basePath = basePath.Substring(0, basePath.Length - 1);
+        }
+        if (authority == "") { return false; }
+
+        int colon = -1;
+        if (authority.StartsWith("[")) {
+            int rb = authority.IndexOf("]");
+            if (rb < 0) { return false; }
+            host = authority.Substring(0, rb + 1);
+            if (rb + 1 < authority.Length && (authority[rb + 1] & 255) == 58) {
+                colon = rb + 1;
+            }
+        } else {
+            colon = authority.IndexOf(":");
+            host = colon >= 0 ? authority.Substring(0, colon) : authority;
+        }
+        if (host == "") { return false; }
+        if (colon >= 0) {
+            string pStr = authority.Substring(colon + 1);
+            int parsedPort = 0;
+            if (!int.TryParse(pStr, out parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
+                return false;
+            }
+            port = parsedPort;
+        }
+        return true;
+    }
+
+    public static bool IsAllowedAuthUrl(string url, out string err) {
+        err = "";
+        bool useTls = false;
+        string host = "";
+        int port = 0;
+        string basePath = "";
+        if (!AccountEndpointPolicy.ParseHttpUrl(url, out useTls, out host, out port, out basePath)) {
+            err = "认证服务地址格式无效";
+            return false;
+        }
+        if (useTls || AccountEndpointPolicy.IsLoopbackHost(host)) {
+            return true;
+        }
+        string allowInsecure = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ALLOW_INSECURE_HTTP");
+        if (allowInsecure != null) {
+            string v = allowInsecure.Trim().ToLower();
+            if (v == "1" || v == "true") {
+                return true;
+            }
+        }
+        err = "远程认证服务必须使用 HTTPS（内网调试可设置 ZAN_ACCOUNT_ALLOW_INSECURE_HTTP=1）";
+        return false;
+    }
+
+    public static string JoinPath(string basePath, string relPath) {
+        string b = basePath == null ? "" : basePath.Trim();
+        while (b.EndsWith("/")) {
+            b = b.Substring(0, b.Length - 1);
+        }
+        string r = relPath == null ? "" : relPath.Trim();
+        if (r == "") { return b == "" ? "/" : b; }
+        if (!r.StartsWith("/")) { r = "/" + r; }
+        return b + r;
+    }
+}

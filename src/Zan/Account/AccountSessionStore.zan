@@ -1,0 +1,232 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 绿色便携 + 全家桶共享加密会话存储（AES-256-GCM）：
+//   - 落盘密文信封格式：ZANACC1:<b64(iv_12)>.<b64(tag_16)>.<b64(ciphertext)>，带 AAD 防篡改；
+//   - 密钥由 SHA-256(域盐 + 本机/便携指纹) 派生，直接修改磁盘文件或拷贝到异机均无法通过 GCM 认证；
+//   - 便携优先（<localDataDir>/account_session.json），否则回退本机共享路径（~/.zan/account/session.json）；
+//   - 原子落盘（.tmp + 覆盖移动），绝不持久化明文密码或明文商业权益 JSON。
+public static class AccountSessionStore {
+    public const string EnvelopePrefix = "ZANACC1:";
+    const string EnvelopeAad = "zan.account.session.v1";
+
+    public static string ResolvePortablePath(string localDataDir) {
+        if (localDataDir == null || localDataDir.Trim() == "") { return ""; }
+        return Path.Combine(localDataDir.Trim(), "account_session.json").Replace("\\", "/");
+    }
+
+    public static string ResolveSharedPath() {
+        string envPath = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_SESSION_FILE");
+        if (envPath != null && envPath.Trim() != "") {
+            return envPath.Trim().Replace("\\", "/");
+        }
+        string home = Environment.GetEnvironmentVariable("HOME");
+        if (home == null || home.Trim() == "") {
+            home = Environment.GetEnvironmentVariable("USERPROFILE");
+        }
+        if (home == null || home.Trim() == "") {
+            return "";
+        }
+        string baseDir = Path.Combine(Path.Combine(home.Trim(), ".zan"), "account");
+        return Path.Combine(baseDir, "session.json").Replace("\\", "/");
+    }
+
+    static string ResolveMachineFingerprint() {
+        string portable = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_PORTABLE_KEY");
+        if (portable != null && portable.Trim() != "") {
+            return "portable|" + portable.Trim();
+        }
+        string u = Environment.GetEnvironmentVariable("USER");
+        if (u == null || u == "") { u = Environment.GetEnvironmentVariable("USERNAME"); }
+        string h = Environment.GetEnvironmentVariable("HOME");
+        if (h == null || h == "") { h = Environment.GetEnvironmentVariable("USERPROFILE"); }
+        string host = Environment.GetEnvironmentVariable("HOSTNAME");
+        if (host == null || host == "") { host = Environment.GetEnvironmentVariable("COMPUTERNAME"); }
+        return "host|" + (u == null ? "" : u) + "|" + (h == null ? "" : h) + "|" + (host == null ? "" : host);
+    }
+
+    static string DeriveAes256Key(string customKey) {
+        string salt = (customKey != null && customKey != "")
+            ? customKey
+            : Environment.GetEnvironmentVariable("ZAN_ACCOUNT_STORE_KEY");
+        if (salt == null || salt == "") {
+            salt = "zan.suite.session.kdf.2026";
+        }
+        string material = "zan-account-store-v1|" + salt + "|" + AccountSessionStore.ResolveMachineFingerprint();
+        byte[] digest = Sha256.Hash(material, material.Length);
+        string keyStr = digest;
+        return keyStr;
+    }
+
+    public static string EncryptEnvelope(string plaintext, string customKey) {
+        if (plaintext == null) { return ""; }
+        string key = AccountSessionStore.DeriveAes256Key(customKey);
+        byte[]? ivBytes = RandomNumberGenerator.GetBytes(12);
+        if (ivBytes == null || ivBytes.Length < 12) { return ""; }
+        string ivStr = ivBytes;
+        byte[] tagBuf = new byte[16];
+        string tagStr = tagBuf;
+        string aad = AccountSessionStore.EnvelopeAad;
+        byte[] ct = AesGcm.Encrypt(key, 32, ivStr, aad, aad.Length, plaintext, plaintext.Length, tagStr);
+        if (ct == null) { return ""; }
+        string ctStr = ct;
+        string ivB64 = Base64.Encode(ivStr, 12);
+        string tagB64 = Base64.Encode(tagStr, 16);
+        string ctB64 = Base64.Encode(ctStr, plaintext.Length);
+        return AccountSessionStore.EnvelopePrefix + ivB64 + "." + tagB64 + "." + ctB64;
+    }
+
+    public static string DecryptEnvelope(string envelope, string customKey) {
+        if (envelope == null) { return null; }
+        string trimmed = envelope.Trim();
+        if (!trimmed.StartsWith(AccountSessionStore.EnvelopePrefix)) { return null; }
+        string body = trimmed.Substring(AccountSessionStore.EnvelopePrefix.Length);
+        int dot1 = body.IndexOf(".");
+        if (dot1 <= 0) { return null; }
+        int dot2 = body.IndexOf(".", dot1 + 1);
+        if (dot2 <= dot1 + 1 || dot2 >= body.Length - 1) { return null; }
+
+        string ivB64 = body.Substring(0, dot1);
+        string tagB64 = body.Substring(dot1 + 1, dot2 - dot1 - 1);
+        string ctB64 = body.Substring(dot2 + 1);
+
+        List<int> ivLen = new List<int>(); ivLen.Add(0);
+        byte[] ivBytes = Base64.Decode(ivB64, ivLen);
+        if (ivBytes == null || ivLen[0] != 12) { return null; }
+
+        List<int> tagLen = new List<int>(); tagLen.Add(0);
+        byte[] tagBytes = Base64.Decode(tagB64, tagLen);
+        if (tagBytes == null || tagLen[0] != 16) { return null; }
+
+        List<int> ctLen = new List<int>(); ctLen.Add(0);
+        byte[] ctBytes = Base64.Decode(ctB64, ctLen);
+        if (ctBytes == null || ctLen[0] < 0) { return null; }
+
+        string key = AccountSessionStore.DeriveAes256Key(customKey);
+        string ivStr = ivBytes;
+        string tagStr = tagBytes;
+        string ctStr = ctBytes;
+        string aad = AccountSessionStore.EnvelopeAad;
+        List<int> ok = new List<int>();
+        ok.Add(0);
+        byte[] pt = AesGcm.Decrypt(key, 32, ivStr, aad, aad.Length, ctStr, ctLen[0], tagStr, ok);
+        if (pt == null || ok[0] != -1) { return null; }
+        return pt.ToStr(0, ctLen[0]);
+    }
+
+    static bool WriteAtomic(string targetPath, string content, out string err) {
+        err = "";
+        if (targetPath == null || targetPath == "") {
+            err = "会话存储路径为空";
+            return false;
+        }
+        try {
+            string dir = Path.GetDirectoryName(targetPath);
+            if (dir != null && dir != "" && !Directory.Exists(dir)) {
+                Directory.CreateDirectoryRecursive(dir);
+            }
+            string tmp = targetPath + ".tmp";
+            File.WriteAllText(tmp, content);
+            File.Move(tmp, targetPath, true);
+            return true;
+        } catch (Exception ex) {
+            err = "写入会话文件失败: " + ex.Message;
+            return false;
+        }
+    }
+
+    static AccountSession ReadFile(string path) {
+        if (path == null || path == "" || !File.Exists(path)) { return null; }
+        try {
+            long sz = File.GetSize64(path);
+            if (sz <= 0L || sz > 524288L) { return null; }
+            string raw = File.ReadAllText(path);
+            if (raw == null) { return null; }
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith(AccountSessionStore.EnvelopePrefix)) {
+                string plain = AccountSessionStore.DecryptEnvelope(trimmed, "");
+                if (plain == null || plain == "") { return null; }
+                return AccountSession.FromJson(plain);
+            }
+            // 兼容旧版明文会话一次性平滑迁移（若设置 ZAN_ACCOUNT_REJECT_PLAINTEXT_SESSION=1 则直接拒绝）。
+            string rejectPlain = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_REJECT_PLAINTEXT_SESSION");
+            if (rejectPlain == "1" || rejectPlain == "true") {
+                return null;
+            }
+            if (trimmed.StartsWith("{")) {
+                return AccountSession.FromJson(trimmed);
+            }
+            return null;
+        } catch (Exception) {
+            return null;
+        }
+    }
+
+    public static AccountSession Load(string localDataDir) {
+        string localPath = AccountSessionStore.ResolvePortablePath(localDataDir);
+        AccountSession local = AccountSessionStore.ReadFile(localPath);
+        if (local != null && local.IsAuthenticated()) {
+            return local;
+        }
+        string sharedPath = AccountSessionStore.ResolveSharedPath();
+        AccountSession shared = AccountSessionStore.ReadFile(sharedPath);
+        if (shared != null && shared.IsAuthenticated()) {
+            return shared;
+        }
+        return null;
+    }
+
+    public static bool Save(AccountSession session, string localDataDir, bool shareAcrossSuite, out string err) {
+        err = "";
+        if (session == null || !session.IsAuthenticated()) {
+            err = "无法保存未登录的空会话";
+            return false;
+        }
+        string json = session.ToJson();
+        string encrypted = AccountSessionStore.EncryptEnvelope(json, "");
+        if (encrypted == null || encrypted == "") {
+            err = "AES-256-GCM 加密会话失败";
+            return false;
+        }
+        string payload = encrypted + "\n";
+        bool savedAny = false;
+        string localPath = AccountSessionStore.ResolvePortablePath(localDataDir);
+        if (localPath != "") {
+            string localErr = "";
+            if (AccountSessionStore.WriteAtomic(localPath, payload, out localErr)) {
+                savedAny = true;
+            } else {
+                err = localErr;
+            }
+        }
+        if (shareAcrossSuite) {
+            string sharedPath = AccountSessionStore.ResolveSharedPath();
+            if (sharedPath != "" && sharedPath != localPath) {
+                string sharedErr = "";
+                if (AccountSessionStore.WriteAtomic(sharedPath, payload, out sharedErr)) {
+                    savedAny = true;
+                } else if (err == "") {
+                    err = sharedErr;
+                }
+            }
+        }
+        return savedAny;
+    }
+
+    public static void Clear(string localDataDir, bool clearShared) {
+        string localPath = AccountSessionStore.ResolvePortablePath(localDataDir);
+        if (localPath != "" && File.Exists(localPath)) {
+            try { File.Delete(localPath); } catch (Exception) { }
+        }
+        if (clearShared) {
+            string sharedPath = AccountSessionStore.ResolveSharedPath();
+            if (sharedPath != "" && sharedPath != localPath && File.Exists(sharedPath)) {
+                try { File.Delete(sharedPath); } catch (Exception) { }
+            }
+        }
+    }
+}

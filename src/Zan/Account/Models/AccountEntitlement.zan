@@ -1,0 +1,169 @@
+using System;
+using Zan.Json;
+
+namespace Zan.Account;
+
+// 单个产品（如 zan_office / zan_mind / zan_cad / zan_ps / zan_suite）的商业授权与权益模型。
+public class AccountEntitlement {
+    public const long GracePeriodSeconds = 7L * 86400L;
+
+    public string productId;
+    public string edition;        // "community" | "trial" | "pro" | "enterprise"
+    public string status;         // "active" | "trial" | "grace" | "expired" | "invalid"
+    public int seats;
+    public long issuedUnix;
+    public long expiresUnix;      // 0 表示永久授权
+    public bool readOnlyMode;
+    public int daysRemaining;
+
+    public AccountEntitlement() {
+        this.productId = "";
+        this.edition = "community";
+        this.status = "active";
+        this.seats = 1;
+        this.issuedUnix = 0L;
+        this.expiresUnix = 0L;
+        this.readOnlyMode = false;
+        this.daysRemaining = 0;
+    }
+
+    public static bool IsValidEdition(string ed) {
+        return ed == "community" || ed == "trial" || ed == "pro" || ed == "enterprise";
+    }
+
+    public static AccountEntitlement CommunityDefault(string productId) {
+        AccountEntitlement e = new AccountEntitlement();
+        e.productId = productId == null ? "" : productId.Trim().ToLower();
+        e.edition = "community";
+        e.status = "active";
+        e.seats = 1;
+        e.readOnlyMode = false;
+        return e;
+    }
+
+    public AccountEntitlement EvaluateAt(long nowUnix) {
+        AccountEntitlement outEnt = new AccountEntitlement();
+        outEnt.productId = this.productId == null ? "" : this.productId.Trim().ToLower();
+        string ed = this.edition == null ? "community" : this.edition.Trim().ToLower();
+        if (!AccountEntitlement.IsValidEdition(ed)) {
+            outEnt.edition = "community";
+            outEnt.status = "invalid";
+            outEnt.readOnlyMode = true;
+            return outEnt;
+        }
+        outEnt.edition = ed;
+        outEnt.seats = this.seats > 0 ? this.seats : 1;
+        outEnt.issuedUnix = this.issuedUnix;
+        outEnt.expiresUnix = this.expiresUnix;
+
+        if (ed == "community") {
+            outEnt.status = "active";
+            outEnt.readOnlyMode = false;
+            outEnt.daysRemaining = 0;
+            return outEnt;
+        }
+
+        if (this.expiresUnix > 0L) {
+            if (nowUnix <= this.expiresUnix) {
+                long rem = this.expiresUnix - nowUnix;
+                outEnt.daysRemaining = (int)((rem + 86399L) / 86400L);
+                outEnt.status = ed == "trial" ? "trial" : "active";
+                outEnt.readOnlyMode = false;
+            } else if (nowUnix <= this.expiresUnix + AccountEntitlement.GracePeriodSeconds) {
+                long graceRem = (this.expiresUnix + AccountEntitlement.GracePeriodSeconds) - nowUnix;
+                outEnt.daysRemaining = (int)((graceRem + 86399L) / 86400L);
+                outEnt.status = "grace";
+                outEnt.readOnlyMode = false;
+            } else {
+                outEnt.daysRemaining = 0;
+                outEnt.status = "expired";
+                outEnt.readOnlyMode = true;
+            }
+        } else {
+            outEnt.status = ed == "trial" ? "trial" : "active";
+            outEnt.readOnlyMode = false;
+            outEnt.daysRemaining = 0;
+        }
+        return outEnt;
+    }
+
+    public bool IsCommercialPaid() {
+        return (this.edition == "pro" || this.edition == "enterprise")
+            && (this.status == "active" || this.status == "grace");
+    }
+
+    public int EditionRank() {
+        if (this.status == "expired" || this.status == "invalid") { return 0; }
+        if (this.edition == "enterprise") { return 4; }
+        if (this.edition == "pro") { return 3; }
+        if (this.edition == "trial") { return 2; }
+        if (this.edition == "community") { return 1; }
+        return 0;
+    }
+
+    public bool AllowsFeature(string feature) {
+        if (feature == null || feature == "") { return false; }
+        string f = feature.Trim().ToLower();
+        if (this.readOnlyMode) {
+            return f == "view" || f == "export_pdf";
+        }
+        if (f == "view" || f == "edit" || f == "export_pdf") {
+            return this.status != "invalid" && this.status != "expired";
+        }
+        if (f == "enterprise_audit" || f == "sso") {
+            return this.edition == "enterprise" && (this.status == "active" || this.status == "grace");
+        }
+        if (f == "ai" || f == "collab" || f == "workflow" || f == "cloud_sync") {
+            if (this.edition == "pro" || this.edition == "enterprise" || this.edition == "trial") {
+                return this.status == "active" || this.status == "trial" || this.status == "grace";
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public JsonValue ToJsonValue() {
+        JsonValue obj = JsonValue.NewObject();
+        obj.PutStr("productId", this.productId == null ? "" : this.productId);
+        obj.PutStr("edition", this.edition == null ? "community" : this.edition);
+        obj.PutStr("status", this.status == null ? "active" : this.status);
+        obj.PutInt("seats", (long)(this.seats > 0 ? this.seats : 1));
+        obj.PutInt("issuedUnix", this.issuedUnix);
+        obj.PutInt("expiresUnix", this.expiresUnix);
+        return obj;
+    }
+
+    public static AccountEntitlement FromJsonValue(string productIdKey, JsonValue obj) {
+        AccountEntitlement e = new AccountEntitlement();
+        if (obj == null || !obj.IsObject()) {
+            e.productId = productIdKey == null ? "" : productIdKey.Trim().ToLower();
+            return e;
+        }
+        string pid = obj.Str("productId", "").Trim().ToLower();
+        if (pid == "" && productIdKey != null) { pid = productIdKey.Trim().ToLower(); }
+        e.productId = pid;
+        e.edition = obj.Str("edition", "community").Trim().ToLower();
+        e.status = obj.Str("status", "active").Trim().ToLower();
+        int s = obj.Int("seats", 1);
+        e.seats = s > 0 ? s : 1;
+        e.issuedUnix = obj.Long("issuedUnix", 0L);
+        long exp = obj.Long("expiresUnix", 0L);
+        if (exp == 0L) { exp = obj.Long("exp", 0L); }
+        e.expiresUnix = exp;
+        return e;
+    }
+
+    public string SummaryLine() {
+        string line = this.edition + " (" + this.status + ")";
+        if (this.seats > 1) {
+            line = line + ", seats=" + this.seats.ToString();
+        }
+        if (this.expiresUnix > 0L && (this.status == "active" || this.status == "trial" || this.status == "grace")) {
+            line = line + ", daysRemaining=" + this.daysRemaining.ToString();
+        }
+        if (this.readOnlyMode) {
+            line = line + ", readOnly=true";
+        }
+        return line;
+    }
+}

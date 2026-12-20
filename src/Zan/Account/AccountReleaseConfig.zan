@@ -1,0 +1,219 @@
+using System;
+using System.IO;
+using Zan.Json;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 发布期与私有化部署配置（支持编译期 --embed 内嵌进可执行文件，实现开箱即用、零环境变量、防篡改与 OEM 品牌化）：
+//   1. 编译发布时通过 --embed release/zan_release.json=zan_release.json 打入二进制；
+//   2. 当 allowExternalOverride=false（商业锁死发行版默认）时，忽略外部文件与环境变量，防止篡改授权地址或公钥；
+//   3. 当 allowExternalOverride=true（或未内嵌配置）时，支持同级/config/zan_release.json 及环境变量覆盖，方便私有化免重编部署与本地联调。
+public class AccountReleaseConfig {
+    public const string EmbeddedResourceName = "zan_release.json";
+    public const string ExternalFileName = "zan_release.json";
+
+    public string brandName;
+    public string appTitle;
+    public string vendorName;
+    public string supportUrl;
+    public string accountServerUrl;
+    public string collabServerUrl;
+    public string entitlementPublicKeyPem;
+    public bool allowCustomServer;
+    public bool allowExternalOverride;
+    public bool fromEmbedded;
+
+    static AccountReleaseConfig cached;
+    static bool loaded;
+
+    public AccountReleaseConfig() {
+        this.brandName = "";
+        this.appTitle = "";
+        this.vendorName = "";
+        this.supportUrl = "";
+        this.accountServerUrl = "";
+        this.collabServerUrl = "";
+        this.entitlementPublicKeyPem = "";
+        this.allowCustomServer = true;
+        this.allowExternalOverride = true;
+        this.fromEmbedded = false;
+    }
+
+    public static void ResetCache() {
+        AccountReleaseConfig.cached = null;
+        AccountReleaseConfig.loaded = false;
+    }
+
+    public static void SetOverrideForTest(AccountReleaseConfig cfg) {
+        AccountReleaseConfig.cached = cfg;
+        AccountReleaseConfig.loaded = (cfg != null);
+    }
+
+    public static AccountReleaseConfig Current() {
+        if (!AccountReleaseConfig.loaded || AccountReleaseConfig.cached == null) {
+            AccountReleaseConfig.cached = AccountReleaseConfig.Load();
+            AccountReleaseConfig.loaded = true;
+        }
+        return AccountReleaseConfig.cached;
+    }
+
+    public static AccountReleaseConfig Load() {
+        AccountReleaseConfig cfg = new AccountReleaseConfig();
+
+        // 1) 优先读取编译期打入二进制的内嵌配置
+        if (File.zan_embed_has(AccountReleaseConfig.EmbeddedResourceName) != 0) {
+            string rawEmb = File.zan_embed_read(AccountReleaseConfig.EmbeddedResourceName);
+            if (rawEmb != null && rawEmb.Trim() != "") {
+                cfg.ApplyJson(rawEmb, true);
+                cfg.fromEmbedded = true;
+            }
+        }
+
+        // 2) 若允许外置覆写（或未内嵌），按私有化同级文件 -> config/ -> 环境变量合并
+        if (!cfg.fromEmbedded || cfg.allowExternalOverride) {
+            string extPath = AccountReleaseConfig.FindExternalConfigPath();
+            if (extPath != "" && File.Exists(extPath)) {
+                try {
+                    string rawExt = File.ReadAllText(extPath);
+                    if (rawExt != null && rawExt.Trim() != "") {
+                        cfg.ApplyJson(rawExt, false);
+                    }
+                } catch (Exception) { }
+            }
+            cfg.ApplyEnvFallbacks();
+        }
+        return cfg;
+    }
+
+    public static AccountReleaseConfig ParseJson(string json) {
+        AccountReleaseConfig cfg = new AccountReleaseConfig();
+        if (json != null && json.Trim() != "") {
+            cfg.ApplyJson(json, true);
+        }
+        return cfg;
+    }
+
+    static string FindExternalConfigPath() {
+        string[] candidates = new string[] {
+            AccountReleaseConfig.ExternalFileName,
+            Path.Combine("config", AccountReleaseConfig.ExternalFileName)
+        };
+        for (int i = 0; i < candidates.Length; i = i + 1) {
+            if (File.Exists(candidates[i])) {
+                return candidates[i];
+            }
+        }
+        return "";
+    }
+
+    void ApplyJson(string json, bool isEmbedded) {
+        JsonValue root = null;
+        try {
+            root = JsonValue.Parse(json);
+        } catch (Exception) {
+            return;
+        }
+        if (root == null || !root.IsObject()) { return; }
+
+        string s = root.Str("brandName", "").Trim();
+        if (s != "") { this.brandName = s; }
+
+        s = root.Str("appTitle", "").Trim();
+        if (s != "") { this.appTitle = s; }
+
+        s = root.Str("vendorName", "").Trim();
+        if (s != "") { this.vendorName = s; }
+
+        s = root.Str("supportUrl", "").Trim();
+        if (s != "") { this.supportUrl = s; }
+
+        s = root.Str("accountServerUrl", "").Trim();
+        if (s != "") { this.accountServerUrl = s; }
+
+        s = root.Str("collabServerUrl", "").Trim();
+        if (s != "") { this.collabServerUrl = s; }
+
+        s = root.Str("entitlementPublicKeyPem", "").Trim();
+        if (s != "") { this.entitlementPublicKeyPem = s.Replace("\\n", "\n"); }
+
+        if (root.Has("allowCustomServer")) {
+            this.allowCustomServer = root.Bool("allowCustomServer", this.allowCustomServer);
+        } else if (isEmbedded && this.accountServerUrl != "") {
+            // 内嵌了授权地址且未显式允许修改时，默认锁定服务器地址以提供商业化简洁登录体验
+            this.allowCustomServer = false;
+        }
+
+        if (isEmbedded) {
+            if (root.Has("allowExternalOverride")) {
+                this.allowExternalOverride = root.Bool("allowExternalOverride", false);
+            } else {
+                // 内嵌发布配置默认关闭外部覆写，确保防篡改；私有化灵活包可显式设为 true
+                this.allowExternalOverride = false;
+            }
+        }
+    }
+
+    void ApplyEnvFallbacks() {
+        string v = Environment.GetEnvironmentVariable("ZAN_BRAND_NAME");
+        if (v != null && v.Trim() != "") { this.brandName = v.Trim(); }
+
+        v = Environment.GetEnvironmentVariable("ZAN_APP_TITLE");
+        if (v != null && v.Trim() != "") { this.appTitle = v.Trim(); }
+
+        v = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_SERVER_URL");
+        if (v != null && v.Trim() != "") { this.accountServerUrl = v.Trim(); }
+
+        v = Environment.GetEnvironmentVariable("ZAN_COLLAB_SERVER_URL");
+        if (v != null && v.Trim() != "") { this.collabServerUrl = v.Trim(); }
+
+        v = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_PEM");
+        if (v != null && v.Trim() != "") {
+            this.entitlementPublicKeyPem = v.Replace("\\n", "\n");
+        } else {
+            string pf = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_FILE");
+            if (pf != null && pf.Trim() != "" && File.Exists(pf.Trim())) {
+                try {
+                    string raw = File.ReadAllText(pf.Trim());
+                    if (raw != null && raw.Trim() != "") {
+                        this.entitlementPublicKeyPem = raw;
+                    }
+                } catch (Exception) { }
+            }
+        }
+    }
+
+    public bool IsServerLocked() {
+        return this.accountServerUrl != "" && !this.allowCustomServer;
+    }
+
+    public string ResolveBrandName(string fallback) {
+        if (this.brandName != null && this.brandName.Trim() != "") { return this.brandName.Trim(); }
+        return (fallback != null && fallback.Trim() != "") ? fallback.Trim() : "Zan";
+    }
+
+    public string ResolveAppTitle(string fallback) {
+        if (this.appTitle != null && this.appTitle.Trim() != "") { return this.appTitle.Trim(); }
+        return (fallback != null && fallback.Trim() != "") ? fallback.Trim() : "Zan";
+    }
+
+    public string ResolveAccountServerUrl(string fallback) {
+        if (this.IsServerLocked()) { return this.accountServerUrl.Trim(); }
+        if (fallback != null && fallback.Trim() != "") { return fallback.Trim(); }
+        if (this.accountServerUrl != null && this.accountServerUrl.Trim() != "") { return this.accountServerUrl.Trim(); }
+        return "";
+    }
+
+    public string ResolveCollabServerUrl(string fallback) {
+        if (this.collabServerUrl != null && this.collabServerUrl.Trim() != "") { return this.collabServerUrl.Trim(); }
+        return fallback == null ? "" : fallback.Trim();
+    }
+
+    public RsaKey LoadEntitlementPublicKey() {
+        if (this.entitlementPublicKeyPem != null && this.entitlementPublicKeyPem.Trim() != "") {
+            RsaKey k = RsaKey.FromPublicPem(this.entitlementPublicKeyPem);
+            if (k != null) { return k; }
+        }
+        return null;
+    }
+}

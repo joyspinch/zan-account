@@ -1,0 +1,252 @@
+using System;
+using Zan.Account.Mvc;
+using Zan.Json;
+using Zan.Net.Http;
+using Zan.Net.Http.Client;
+
+namespace Zan.Account;
+
+// 统一账户 HTTP(S) 客户端：
+//   - 默认对接 Zan.Mvc 标准路径（/api/auth/login、/api/auth/me、/api/auth/logout）及扩展路径
+//     （/api/auth/refresh、/api/auth/entitlements/verify）；
+//   - 同时携带 Authorization: Bearer 与 Cookie: <cookieName>=<token>，无缝兼容网站 MVC 与桌面端/微服务。
+public class AccountClient {
+    public string serverUrl;
+    public string appId;
+    public string deviceId;
+    public string cookieName;
+    public string loginPath;
+    public string mePath;
+    public string logoutPath;
+    public string refreshPath;
+    public string verifyEntitlementPath;
+    public int timeoutMs;
+
+    public AccountClient(string serverUrl, string appId, string deviceId) {
+        this.serverUrl = serverUrl == null ? "" : serverUrl.Trim();
+        this.appId = appId == null ? "" : appId.Trim().ToLower();
+        this.deviceId = deviceId == null ? "" : deviceId.Trim();
+        this.cookieName = MvcAccountContract.DefaultCookieName;
+        this.loginPath = MvcAccountContract.DefaultLoginPath;
+        this.mePath = MvcAccountContract.DefaultMePath;
+        this.logoutPath = MvcAccountContract.DefaultLogoutPath;
+        this.refreshPath = MvcAccountContract.DefaultRefreshPath;
+        this.verifyEntitlementPath = MvcAccountContract.DefaultVerifyEntitlementPath;
+        this.timeoutMs = 10000;
+    }
+
+    HttpClient OpenClient(out string basePath, out string err) {
+        basePath = "";
+        err = "";
+        if (!AccountEndpointPolicy.IsAllowedAuthUrl(this.serverUrl, out err)) {
+            return null;
+        }
+        bool useTls = false;
+        string host = "";
+        int port = 443;
+        if (!AccountEndpointPolicy.ParseHttpUrl(this.serverUrl, out useTls, out host, out port, out basePath)) {
+            err = "认证服务地址格式无效";
+            return null;
+        }
+        HttpClient cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
+        cli.SetTimeout(this.timeoutMs > 0 ? this.timeoutMs : 10000);
+        cli.SetHeader("Accept", "application/json");
+        cli.SetHeader("Content-Type", "application/json");
+        if (this.appId != "") {
+            cli.SetHeader("X-Zan-App", this.appId);
+            cli.SetHeader("X-Product-Id", this.appId);
+        }
+        return cli;
+    }
+
+    static string FormEncode(string raw) {
+        if (raw == null || raw == "") { return ""; }
+        string hex = "0123456789ABCDEF";
+        string outStr = "";
+        for (int i = 0; i < raw.Length; i = i + 1) {
+            int c = (int)raw[i];
+            bool safe = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+                || c == 45 || c == 95 || c == 46 || c == 126;
+            if (safe) {
+                outStr = outStr + raw.Substring(i, 1);
+            } else if (c == 32) {
+                outStr = outStr + "+";
+            } else if (c < 128) {
+                int hi = (c / 16) % 16;
+                int lo = c % 16;
+                outStr = outStr + "%" + hex.Substring(hi, 1) + hex.Substring(lo, 1);
+            } else {
+                outStr = outStr + raw.Substring(i, 1);
+            }
+        }
+        return outStr;
+    }
+
+    void AttachSessionHeaders(HttpClient cli, AccountSession session) {
+        if (cli == null || session == null || !session.IsAuthenticated()) { return; }
+        string tok = session.accessToken.Trim();
+        cli.SetBearerToken(tok);
+        string ck = (session.cookieName != null && session.cookieName != "")
+            ? session.cookieName
+            : this.cookieName;
+        if (ck == null || ck == "") { ck = MvcAccountContract.DefaultCookieName; }
+        cli.SetHeader("Cookie", ck + "=" + tok);
+    }
+
+    public async AccountLoginResult LoginAsync(string username, string password, string totpCode) {
+        string u = username == null ? "" : username.Trim();
+        string p = password == null ? "" : password;
+        if (u == "" || p == "") {
+            return AccountLoginResult.Failure(400, "empty_credentials", "请输入账号和密码", false, false);
+        }
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
+        }
+        try {
+            cli.SetHeader("Content-Type", "application/x-www-form-urlencoded");
+            string form = "user=" + AccountClient.FormEncode(u) + "&pass=" + AccountClient.FormEncode(p);
+            if (totpCode != null && totpCode.Trim() != "") {
+                form = form + "&totpCode=" + AccountClient.FormEncode(totpCode.Trim());
+            }
+            if (this.appId != "") {
+                form = form + "&appId=" + AccountClient.FormEncode(this.appId);
+            }
+            if (this.deviceId != "") {
+                form = form + "&deviceId=" + AccountClient.FormEncode(this.deviceId);
+            }
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.loginPath);
+            HttpResponse resp = await cli.SendAsync("POST", reqPath, form);
+            int status = resp != null ? resp.statusCode : 0;
+            string respBody = resp != null && resp.body != null ? resp.body : "";
+            return MvcAccountContract.ParseLoginResponse(status, respBody, this.serverUrl,
+                this.appId, this.deviceId, u, this.cookieName);
+        } catch (Exception ex) {
+            return AccountLoginResult.Failure(0, "network_error", "连接认证服务失败: " + ex.Message, false, false);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+
+    public async AccountLoginResult FetchMeAsync(AccountSession session) {
+        if (session == null || !session.IsAuthenticated()) {
+            return AccountLoginResult.Failure(401, "not_authenticated", "当前未登录", false, false);
+        }
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
+        }
+        try {
+            this.AttachSessionHeaders(cli, session);
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.mePath);
+            HttpResponse resp = await cli.SendAsync("GET", reqPath, "");
+            int status = resp != null ? resp.statusCode : 0;
+            string respBody = resp != null && resp.body != null ? resp.body : "";
+            string mergeErr = "";
+            if (!MvcAccountContract.MergeMeResponse(session, status, respBody, out mergeErr)) {
+                return AccountLoginResult.Failure(status, "me_failed", mergeErr, false, status == 429);
+            }
+            return AccountLoginResult.Success(session, status);
+        } catch (Exception ex) {
+            return AccountLoginResult.Failure(0, "network_error", "拉取用户信息失败: " + ex.Message, false, false);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+
+    // 服务端商业功能实时校验：POST /api/auth/entitlements/verify，并自动更新会话内的签名权益令牌与水位线。
+    public async AccountEntitlementVerifyResult VerifyEntitlementAsync(
+        AccountSession session, string productId, string featureKey) {
+        string pid = (productId != null && productId.Trim() != "")
+            ? productId.Trim().ToLower()
+            : this.appId;
+        string fk = featureKey == null ? "" : featureKey.Trim().ToLower();
+        if (session == null || !session.IsAuthenticated()) {
+            return AccountEntitlementVerifyResult.Deny(pid, fk, "community", "当前未登录", false, 401);
+        }
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountEntitlementVerifyResult.Deny(pid, fk, "community", openErr, false, 0);
+        }
+        try {
+            this.AttachSessionHeaders(cli, session);
+            cli.SetHeader("Content-Type", "application/x-www-form-urlencoded");
+            string form = "product=" + AccountClient.FormEncode(pid)
+                + "&feature=" + AccountClient.FormEncode(fk)
+                + "&productId=" + AccountClient.FormEncode(pid)
+                + "&featureKey=" + AccountClient.FormEncode(fk);
+            if (this.appId != "") { form = form + "&appId=" + AccountClient.FormEncode(this.appId); }
+            if (this.deviceId != "") { form = form + "&deviceId=" + AccountClient.FormEncode(this.deviceId); }
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.verifyEntitlementPath);
+            HttpResponse resp = await cli.SendAsync("POST", reqPath, form);
+            int status = resp != null ? resp.statusCode : 0;
+            string respBody = resp != null && resp.body != null ? resp.body : "";
+            return MvcAccountContract.ParseVerifyEntitlementResponse(status, respBody, pid, fk, session);
+        } catch (Exception ex) {
+            return AccountEntitlementVerifyResult.Deny(pid, fk, "community", "连接服务端权益校验失败: " + ex.Message, false, 0);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+
+    public async AccountLoginResult RefreshAsync(AccountSession session) {
+        if (session == null || session.refreshToken == null || session.refreshToken.Trim() == "") {
+            return AccountLoginResult.Failure(401, "missing_refresh_token", "缺少刷新令牌，请重新登录", false, false);
+        }
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
+        }
+        try {
+            this.AttachSessionHeaders(cli, session);
+            JsonValue body = JsonValue.NewObject();
+            body.PutStr("refreshToken", session.refreshToken.Trim());
+            if (this.appId != "") { body.PutStr("appId", this.appId); }
+            if (this.deviceId != "") { body.PutStr("deviceId", this.deviceId); }
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.refreshPath);
+            HttpResponse resp = await cli.SendAsync("POST", reqPath, body.ToJson());
+            int status = resp != null ? resp.statusCode : 0;
+            string respBody = resp != null && resp.body != null ? resp.body : "";
+            return MvcAccountContract.ParseLoginResponse(status, respBody, this.serverUrl,
+                this.appId, this.deviceId, session.username, this.cookieName);
+        } catch (Exception ex) {
+            return AccountLoginResult.Failure(0, "network_error", "刷新会话失败: " + ex.Message, false, false);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+
+    public async AccountLoginResult LogoutAsync(AccountSession session) {
+        if (session == null || !session.IsAuthenticated()) {
+            return AccountLoginResult.Success(null, 200);
+        }
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
+        }
+        try {
+            this.AttachSessionHeaders(cli, session);
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.logoutPath);
+            HttpResponse resp = await cli.SendAsync("POST", reqPath, "{}");
+            int status = resp != null ? resp.statusCode : 0;
+            if (status >= 200 && status < 300) {
+                return AccountLoginResult.Success(null, status);
+            }
+            return AccountLoginResult.Failure(status, "logout_failed", "退出登录失败（HTTP " + status.ToString() + "）", false, false);
+        } catch (Exception ex) {
+            return AccountLoginResult.Failure(0, "network_error", "退出登录异常: " + ex.Message, false, false);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+}

@@ -1,0 +1,67 @@
+using System;
+using Zan.Data.Orm;
+using Zan.Json;
+using Zan.Mvc;
+using Zan.Mvc.Core;
+using Zan.Mvc.Model;
+using Zan.Web;
+
+namespace Zan.Account.Server;
+
+// 私有化部署管理员授权接口：供企业管理员通过 API 实时发放或调整用户商业权益。
+[Custom(Authorization = CustomAuthorization.Login)]
+[Description("商业权益管理")]
+public class EntitlementAdminController : ApiController {
+    [HttpPost]
+    [Route("/api/admin/entitlements/grant")]
+    [Description("发放或更新用户商业权益")]
+    public async void Grant() {
+        if (!this.DbReady()) {
+            this.Fail(503, "5003", "database unavailable");
+            return;
+        }
+        int callerId = Filter.ToInt(this.uid, 0);
+        IZanSql orm = ZanSql.FromConnection(this.Held());
+        SysUser caller = await orm.Select<SysUser>().WherePk(callerId).FirstAsync();
+        if (caller == null || caller.isSuper != 1) {
+            this.Fail(403, "4003", "仅超级管理员可修改商业权益");
+            return;
+        }
+
+        string targetUsername = this.InAny("username").Trim();
+        int targetUserId = Filter.ToInt(this.InAny("userId").Trim(), 0);
+        if (targetUserId <= 0 && targetUsername != "") {
+            SysUser u = await orm.Select<SysUser>().Where(a => a.username == targetUsername).FirstAsync();
+            if (u != null) { targetUserId = u.id; }
+        }
+        if (targetUserId <= 0) {
+            this.Fail(404, "4004", "目标用户不存在");
+            return;
+        }
+
+        string productId = this.InAny("productId").Trim().ToLower();
+        if (productId == "") { productId = "zan_suite"; }
+        string edition = this.InAny("edition").Trim().ToLower();
+        if (edition == "") { edition = "pro"; }
+        int seats = Filter.ToInt(this.InAny("seats").Trim(), 1);
+        int expiresDays = Filter.ToInt(this.InAny("expiresDays").Trim(), 365);
+        long expiresUnix = expiresDays > 0 ? (WebApp.NowSeconds() + (long)expiresDays * 86400L) : 0L;
+
+        bool ok = await AccountEntitlementService.UpsertEntitlementAsync(
+            this.Held(), targetUserId, productId, edition, "active", seats, expiresUnix);
+        if (!ok) {
+            this.Fail(500, "5001", "写入商业权益失败");
+            return;
+        }
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("userId", targetUserId);
+        w.WriteProperty("productId", productId);
+        w.WriteProperty("edition", edition);
+        w.WriteProperty("seats", seats);
+        w.WriteProperty("expiresUnix", expiresUnix);
+        w.WriteEndObject();
+        this.Ok(w.ToString());
+    }
+}

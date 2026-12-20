@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using Zan.Json;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 统一账户会话模型：同时承载 Zan.Mvc 网站登录令牌（cookie/bearer）、多软件权益（含 zan_suite 全家桶）、
+// 服务端 RS256 签名权益令牌（entitlementToken）、反时间回拨水位线与协同 JWT。
+public class AccountSession {
+    public const string SuiteProductId = "zan_suite";
+
+    public int schemaVersion;
+    public string serverUrl;
+    public string cookieName;
+    public string userId;
+    public string username;
+    public string displayName;
+    public int tenantId;
+    public int activeTenantId;
+    public string appId;
+    public string deviceId;
+    public string accessToken;
+    public string refreshToken;
+    public string collabJwt;
+    public string entitlementToken;
+    public long issuedUnix;
+    public long expiresUnix;
+    public long lastVerifiedUnix;
+    public long offlineUntilUnix;
+    public bool entitlementSignatureValid;
+    public Dictionary<string, AccountEntitlement> entitlements;
+
+    public AccountSession() {
+        this.schemaVersion = 2;
+        this.serverUrl = "";
+        this.cookieName = "zan_sid";
+        this.userId = "";
+        this.username = "";
+        this.displayName = "";
+        this.tenantId = 0;
+        this.activeTenantId = 0;
+        this.appId = "";
+        this.deviceId = "";
+        this.accessToken = "";
+        this.refreshToken = "";
+        this.collabJwt = "";
+        this.entitlementToken = "";
+        this.issuedUnix = 0L;
+        this.expiresUnix = 0L;
+        this.lastVerifiedUnix = 0L;
+        this.offlineUntilUnix = 0L;
+        this.entitlementSignatureValid = false;
+        this.entitlements = new Dictionary<string, AccountEntitlement>();
+    }
+
+    public bool IsAuthenticated() {
+        return this.accessToken != null && this.accessToken.Trim() != "";
+    }
+
+    public bool IsAccessTokenExpired(long nowUnix) {
+        if (this.expiresUnix <= 0L) { return false; }
+        return nowUnix >= this.expiresUnix;
+    }
+
+    // 单调推进服务端校验水位线，防止用户把系统时钟回调来无限续命离线商业权益。
+    public void RecordVerifiedTime(long serverOrNowUnix) {
+        if (serverOrNowUnix > this.lastVerifiedUnix) {
+            this.lastVerifiedUnix = serverOrNowUnix;
+        }
+    }
+
+    public bool HasClockRollback(long nowUnix) {
+        return AccountEntitlementToken.IsClockRolledBack(nowUnix, this.lastVerifiedUnix);
+    }
+
+    // 使用可信 RSA 公钥严格校验 entitlementToken（RS256），验签通过后用签名内权益覆盖内存权益。
+    public bool VerifySignedEntitlements(RsaKey publicKey, long nowUnix, out string err) {
+        err = "";
+        this.entitlementSignatureValid = false;
+        if (this.HasClockRollback(nowUnix)) {
+            err = "检测到系统时间回拨，请联网重新校验授权";
+            return false;
+        }
+        AccountEntitlementClaims claims = AccountEntitlementToken.VerifyRs256(
+            this.entitlementToken, publicKey, this.userId, this.deviceId, nowUnix);
+        if (claims == null || !claims.valid) {
+            err = claims != null ? claims.error : "权益令牌验签失败";
+            return false;
+        }
+        this.entitlements = claims.entitlements != null
+            ? claims.entitlements
+            : new Dictionary<string, AccountEntitlement>();
+        this.offlineUntilUnix = claims.offlineUntilUnix;
+        if (claims.issuedUnix > this.lastVerifiedUnix) {
+            this.lastVerifiedUnix = claims.issuedUnix;
+        }
+        this.entitlementSignatureValid = true;
+        return true;
+    }
+
+    // 返回供协同 WebSocket 服务端使用的鉴权令牌（优先使用专用 collabJwt，未单独下发时回退 accessToken）。
+    public string ResolveCollabBearer() {
+        if (this.collabJwt != null && this.collabJwt.Trim() != "") {
+            return this.collabJwt.Trim();
+        }
+        return this.accessToken == null ? "" : this.accessToken.Trim();
+    }
+
+    public void PutEntitlement(AccountEntitlement ent) {
+        if (ent == null || ent.productId == null || ent.productId.Trim() == "") { return; }
+        string key = ent.productId.Trim().ToLower();
+        ent.productId = key;
+        this.entitlements[key] = ent;
+    }
+
+    // 严格验签模式下的有效权益评估：
+    //   - 当提供公钥或 requireSigned=true 时，必须通过 RS256 验签、无时间回拨且未超过 offlineUntil 宽限期，
+    //     否则一律安全降级为 community，绝不轻信未签名的本地明文权益字段。
+    public AccountEntitlement EffectiveEntitlementVerified(string productId, long nowUnix,
+        RsaKey publicKey, bool requireSigned) {
+        string pid = productId == null ? "" : productId.Trim().ToLower();
+        RsaKey pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
+        if (requireSigned || pub != null) {
+            if (pub == null) {
+                return AccountEntitlement.CommunityDefault(pid);
+            }
+            string verifyErr = "";
+            if (!this.VerifySignedEntitlements(pub, nowUnix, out verifyErr)) {
+                return AccountEntitlement.CommunityDefault(pid);
+            }
+            if (this.offlineUntilUnix > 0L && nowUnix > this.offlineUntilUnix) {
+                return AccountEntitlement.CommunityDefault(pid);
+            }
+        }
+        return this.EffectiveEntitlement(pid, nowUnix);
+    }
+
+    // 计算某款软件（如 zan_office / zan_mind / zan_cad / zan_ps）在指定时刻的有效权益：
+    // 自动比较单品授权与 zan_suite 全家桶授权，取有效档位更高者；无授权时回退为 community。
+    public AccountEntitlement EffectiveEntitlement(string productId, long nowUnix) {
+        string pid = productId == null ? "" : productId.Trim().ToLower();
+        AccountEntitlement appEnt = null;
+        AccountEntitlement suiteEnt = null;
+        if (pid != "" && this.entitlements != null && this.entitlements.ContainsKey(pid)) {
+            AccountEntitlement raw = null;
+            if (this.entitlements.TryGetValue(pid, out raw) && raw != null) {
+                appEnt = raw.EvaluateAt(nowUnix);
+            }
+        }
+        if (this.entitlements != null && this.entitlements.ContainsKey(AccountSession.SuiteProductId)) {
+            AccountEntitlement rawSuite = null;
+            if (this.entitlements.TryGetValue(AccountSession.SuiteProductId, out rawSuite) && rawSuite != null) {
+                suiteEnt = rawSuite.EvaluateAt(nowUnix);
+            }
+        }
+        if (appEnt == null && suiteEnt == null) {
+            return AccountEntitlement.CommunityDefault(pid);
+        }
+        if (appEnt != null && suiteEnt == null) {
+            return appEnt;
+        }
+        if (appEnt == null && suiteEnt != null) {
+            AccountEntitlement copy = suiteEnt.EvaluateAt(nowUnix);
+            copy.productId = pid != "" ? pid : AccountSession.SuiteProductId;
+            return copy;
+        }
+        if (suiteEnt.EditionRank() > appEnt.EditionRank()) {
+            AccountEntitlement copy2 = suiteEnt.EvaluateAt(nowUnix);
+            copy2.productId = pid != "" ? pid : AccountSession.SuiteProductId;
+            return copy2;
+        }
+        return appEnt;
+    }
+
+    // 诊断与日志安全摘要：绝不输出 accessToken / refreshToken / collabJwt / entitlementToken。
+    public string SummaryLine(string productId, long nowUnix) {
+        if (!this.IsAuthenticated()) {
+            return "anonymous (community)";
+        }
+        string who = (this.displayName != null && this.displayName != "")
+            ? this.displayName
+            : ((this.username != null && this.username != "") ? this.username : this.userId);
+        if (who == null || who == "") { who = "user"; }
+        AccountEntitlement ent = this.EffectiveEntitlement(productId, nowUnix);
+        return who + " [" + ent.SummaryLine() + "]";
+    }
+
+    public string ToJson() {
+        JsonValue root = JsonValue.NewObject();
+        root.PutInt("schemaVersion", (long)(this.schemaVersion > 0 ? this.schemaVersion : 2));
+        root.PutStr("serverUrl", this.serverUrl == null ? "" : this.serverUrl);
+        root.PutStr("cookieName", this.cookieName == null || this.cookieName == "" ? "zan_sid" : this.cookieName);
+        root.PutStr("userId", this.userId == null ? "" : this.userId);
+        root.PutStr("username", this.username == null ? "" : this.username);
+        root.PutStr("displayName", this.displayName == null ? "" : this.displayName);
+        root.PutInt("tenantId", (long)this.tenantId);
+        root.PutInt("activeTenantId", (long)this.activeTenantId);
+        root.PutStr("appId", this.appId == null ? "" : this.appId);
+        root.PutStr("deviceId", this.deviceId == null ? "" : this.deviceId);
+        root.PutStr("accessToken", this.accessToken == null ? "" : this.accessToken);
+        root.PutStr("refreshToken", this.refreshToken == null ? "" : this.refreshToken);
+        root.PutStr("collabJwt", this.collabJwt == null ? "" : this.collabJwt);
+        root.PutStr("entitlementToken", this.entitlementToken == null ? "" : this.entitlementToken);
+        root.PutInt("issuedUnix", this.issuedUnix);
+        root.PutInt("expiresUnix", this.expiresUnix);
+        root.PutInt("lastVerifiedUnix", this.lastVerifiedUnix);
+        root.PutInt("offlineUntilUnix", this.offlineUntilUnix);
+
+        JsonValue entMap = JsonValue.NewObject();
+        if (this.entitlements != null) {
+            List<string> keys = this.entitlements.Keys;
+            for (int i = 0; i < keys.Count; i = i + 1) {
+                string k = keys[i];
+                AccountEntitlement v = null;
+                if (this.entitlements.TryGetValue(k, out v) && v != null) {
+                    entMap.Put(k, v.ToJsonValue());
+                }
+            }
+        }
+        root.Put("entitlements", entMap);
+        return root.ToJson();
+    }
+
+    public static AccountSession FromJson(string raw) {
+        if (raw == null || raw.Trim() == "") { return null; }
+        JsonValue root = null;
+        try {
+            root = JsonValue.Parse(raw);
+        } catch (Exception) {
+            return null;
+        }
+        if (root == null || !root.IsObject()) { return null; }
+        AccountSession s = new AccountSession();
+        s.schemaVersion = root.Int("schemaVersion", 1);
+        s.serverUrl = root.Str("serverUrl", "").Trim();
+        s.cookieName = root.Str("cookieName", "zan_sid").Trim();
+        if (s.cookieName == "") { s.cookieName = "zan_sid"; }
+        s.userId = root.Str("userId", "").Trim();
+        if (s.userId == "") { s.userId = root.Str("uid", "").Trim(); }
+        s.username = root.Str("username", "").Trim();
+        s.displayName = root.Str("displayName", "").Trim();
+        s.tenantId = root.Int("tenantId", 0);
+        s.activeTenantId = root.Int("activeTenantId", s.tenantId);
+        s.appId = root.Str("appId", "").Trim();
+        s.deviceId = root.Str("deviceId", "").Trim();
+        s.accessToken = root.Str("accessToken", "").Trim();
+        if (s.accessToken == "") { s.accessToken = root.Str("token", "").Trim(); }
+        s.refreshToken = root.Str("refreshToken", "").Trim();
+        s.collabJwt = root.Str("collabJwt", "").Trim();
+        s.entitlementToken = root.Str("entitlementToken", "").Trim();
+        s.issuedUnix = root.Long("issuedUnix", 0L);
+        s.expiresUnix = root.Long("expiresUnix", 0L);
+        s.lastVerifiedUnix = root.Long("lastVerifiedUnix", 0L);
+        s.offlineUntilUnix = root.Long("offlineUntilUnix", 0L);
+        s.entitlementSignatureValid = false;
+
+        JsonValue entMap = root.Get("entitlements");
+        if (entMap != null && entMap.IsObject()) {
+            int n = entMap.Count();
+            for (int i = 0; i < n; i = i + 1) {
+                string k = entMap.KeyAt(i);
+                JsonValue v = entMap.ValAt(i);
+                if (k != null && k != "" && v != null && v.IsObject()) {
+                    s.PutEntitlement(AccountEntitlement.FromJsonValue(k, v));
+                }
+            }
+        }
+        return s;
+    }
+}

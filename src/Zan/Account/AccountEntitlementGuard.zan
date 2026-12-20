@@ -1,0 +1,84 @@
+using System;
+using Zan.Security.Cryptography;
+
+namespace Zan.Account;
+
+// 商业功能门禁守卫：
+//   1. 核心基础能力（view/edit/save/export_pdf/local_file）永远允许离线免登录使用；
+//   2. 商业功能（collab/ai/workflow/cloud_sync/enterprise_audit/sso 等）必须登录，
+//      优先向服务端发起 POST /api/auth/entitlements/verify 实时鉴权并刷新 RS256 权益令牌；
+//   3. 断网且非强制在线（requireOnline=false）时，仅在 RS256 签名有效、未发生系统时间回拨
+//      且未超过签名内 offlineUntil 宽限期时放行，否则默认拒绝（fail-closed）。
+public static class AccountEntitlementGuard {
+    public static bool IsFreeCoreFeature(string featureKey) {
+        if (featureKey == null || featureKey.Trim() == "") { return false; }
+        string f = featureKey.Trim().ToLower();
+        return f == "view" || f == "edit" || f == "save"
+            || f == "export_pdf" || f == "local_file" || f == "offline";
+    }
+
+    public static async AccountEntitlementVerifyResult CheckCommercialFeatureAsync(
+        AccountSession session, string productId, string featureKey,
+        string localDataDir, RsaKey publicKey, bool requireOnline) {
+        string pid = productId == null ? "" : productId.Trim().ToLower();
+        string fk = featureKey == null ? "" : featureKey.Trim().ToLower();
+        if (AccountEntitlementGuard.IsFreeCoreFeature(fk)) {
+            return AccountEntitlementVerifyResult.AllowOfflineGrace(
+                pid, fk, "community", "核心基础功能免登录离线可用", 0L);
+        }
+        if (session == null || !session.IsAuthenticated()) {
+            return AccountEntitlementVerifyResult.Deny(
+                pid, fk, "community", "该商业功能需要登录 Zan 账户后使用", false, 401);
+        }
+
+        RsaKey pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
+        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+
+        // 1. 若配置了认证服务地址，优先联网向服务端实时校验商业权益。
+        if (session.serverUrl != null && session.serverUrl.Trim() != "") {
+            AccountClient cli = new AccountClient(session.serverUrl, pid != "" ? pid : session.appId, session.deviceId);
+            AccountEntitlementVerifyResult online = await cli.VerifyEntitlementAsync(session, pid, fk);
+            if (online != null && online.ok) {
+                if (pub != null && session.entitlementToken != null && session.entitlementToken.Trim() != "") {
+                    string sigErr = "";
+                    if (!session.VerifySignedEntitlements(pub, online.serverUnix > 0L ? online.serverUnix : nowUnix, out sigErr)) {
+                        return AccountEntitlementVerifyResult.Deny(
+                            pid, fk, "community", "服务端返回权益令牌验签失败: " + sigErr, true, online.httpStatus);
+                    }
+                }
+                if (localDataDir != null && localDataDir.Trim() != "") {
+                    string saveErr = "";
+                    AccountSessionStore.Save(session, localDataDir, true, out saveErr);
+                }
+                return online;
+            }
+            if (online != null && online.httpStatus == 401 || (online != null && online.httpStatus == 403)) {
+                return online;
+            }
+        }
+
+        // 2. 服务端不可达时：强制在线模式直接拒绝。
+        if (requireOnline) {
+            return AccountEntitlementVerifyResult.Deny(
+                pid, fk, "community", "该商业功能需要联网通过服务端校验授权", false, 0);
+        }
+
+        // 3. 离线宽限模式：反时间回拨 + RS256 签名验签 + offlineUntil 截止校验。
+        if (session.HasClockRollback(nowUnix)) {
+            return AccountEntitlementVerifyResult.Deny(
+                pid, fk, "community", "检测到系统时间回拨，请联网重新校验商业授权", false, 0);
+        }
+        if (pub == null) {
+            return AccountEntitlementVerifyResult.Deny(
+                pid, fk, "community", "离线状态下缺少可信验签公钥，无法放行商业功能", false, 0);
+        }
+        AccountEntitlement ent = session.EffectiveEntitlementVerified(pid, nowUnix, pub, true);
+        if (ent != null && ent.AllowsFeature(fk)) {
+            return AccountEntitlementVerifyResult.AllowOfflineGrace(
+                pid, fk, ent.edition, "离线签名宽限期内允许使用", session.offlineUntilUnix);
+        }
+        return AccountEntitlementVerifyResult.Deny(
+            pid, fk, ent != null ? ent.edition : "community",
+            "无法连接服务端校验商业授权，且本地签名宽限不可用或权限不足", false, 0);
+    }
+}

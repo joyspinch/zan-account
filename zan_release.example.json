@@ -1,0 +1,10 @@
+{
+  "appTitle": "Acme Office 企业版",
+  "brandName": "Acme 办公套件",
+  "vendorName": "Acme Corp",
+  "accountServerUrl": "https://auth.example.internal",
+  "collabServerUrl": "wss://collab.example.internal/ws",
+  "entitlementPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nREPLACE_WITH_YOUR_RS256_PUBLIC_KEY_PEM\n-----END PUBLIC KEY-----\n",
+  "allowCustomServer": false,
+  "allowExternalOverride": false
+}
