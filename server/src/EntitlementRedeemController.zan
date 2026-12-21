@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using Zan.Account;
+using Zan.Data.Orm;
+using Zan.Json;
+using Zan.Mvc;
+using Zan.Mvc.Core;
+using Zan.Web;
+
+namespace Zan.Account.Server;
+
+// 客户端自助商业权益接口：在线激活码兑换与已绑定设备席位查询/释放。
+[Custom(Authorization = CustomAuthorization.Login)]
+[Description("用户商业权益与设备席位")]
+public class EntitlementRedeemController : ApiController {
+    [HttpPost]
+    [Route("/api/auth/entitlements/redeem")]
+    [Description("兑换商业激活码并立即签发最新 RS256 权益令牌")]
+    public async void Redeem() {
+        if (!this.DbReady()) {
+            this.Fail(503, "5003", "database unavailable");
+            return;
+        }
+        int userId = Filter.ToInt(this.uid, 0);
+        if (userId <= 0) {
+            this.Fail(401, "4001", "未登录");
+            return;
+        }
+        string rawCode = this.InAny("code").Trim().ToUpper();
+        if (rawCode == "") {
+            this.Fail(400, "1003", "请输入商业激活码");
+            return;
+        }
+        string reqProduct = this.InAny("productId").Trim().ToLower();
+        string deviceId = this.InAny("deviceId").Trim();
+        if (deviceId == "" && this.ctx != null) {
+            deviceId = this.ctx.Header("X-Device-Id").Trim();
+        }
+
+        long now = WebApp.NowSeconds();
+        IZanSql orm = ZanSql.FromConnection(this.Held());
+        AccountActivationCodeRecord rec = await orm.Select<AccountActivationCodeRecord>()
+            .Where(c => c.code == rawCode)
+            .FirstAsync();
+        if (rec == null || rec.id <= 0) {
+            this.Fail(404, "4004", "激活码不存在，请核对输入是否有误");
+            return;
+        }
+        if (rec.status != "active") {
+            this.Fail(400, "4005", "该激活码已被停用或作废");
+            return;
+        }
+        if (rec.expiresUnix > 0L && now > rec.expiresUnix) {
+            this.Fail(400, "4006", "该激活码已过兑换有效期");
+            return;
+        }
+        if (rec.maxUses > 0 && rec.usedCount >= rec.maxUses) {
+            this.Fail(400, "4007", "该激活码已达到最大兑换次数上限");
+            return;
+        }
+
+        int newUsed = rec.usedCount + 1;
+        string nextStatus = (rec.maxUses > 0 && newUsed >= rec.maxUses) ? "exhausted" : "active";
+        int aff = await orm.Update<AccountActivationCodeRecord>()
+            .Set(c => c.usedCount, newUsed)
+            .Set(c => c.status, nextStatus)
+            .Set(c => c.updatedAt, now)
+            .Where(c => c.id == rec.id && c.usedCount == rec.usedCount)
+            .ExecuteAffrowsAsync();
+        if (aff <= 0) {
+            this.Fail(409, "4009", "激活码并发兑换冲突，请重试");
+            return;
+        }
+
+        string grantPid = (rec.productId != null && rec.productId != "") ? rec.productId : "zan_suite";
+        long addSec = (long)(rec.durationDays > 0 ? rec.durationDays : 365) * 86400L;
+        AccountEntitlementRecord curEnt = await orm.Select<AccountEntitlementRecord>()
+            .Where(e => e.userId == userId && e.productId == grantPid)
+            .FirstAsync();
+        long baseUnix = now;
+        if (curEnt != null && curEnt.status == "active" && curEnt.expiresUnix > now) {
+            baseUnix = curEnt.expiresUnix;
+        }
+        long newExpires = baseUnix + addSec;
+        int newSeats = rec.seats > 0 ? rec.seats : 1;
+        if (curEnt != null && curEnt.seats > newSeats) {
+            newSeats = curEnt.seats;
+        }
+
+        bool upOk = await AccountEntitlementService.UpsertEntitlementAsync(
+            this.Held(), userId, grantPid, rec.edition, "active", newSeats, newExpires);
+        if (!upOk) {
+            this.Fail(500, "5001", "写入兑换权益失败");
+            return;
+        }
+
+        string jwtScopePid = reqProduct != "" ? reqProduct : grantPid;
+        AccountSession updatedSess = await AccountEntitlementService.BuildSessionForUserAsync(this.Held(), this.uid, deviceId);
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("productId", grantPid);
+        w.WriteProperty("edition", rec.edition);
+        w.WriteProperty("seats", newSeats);
+        w.WriteProperty("expiresUnix", newExpires);
+        w.WriteProperty("message", "已成功兑换 " + rec.edition.ToUpper() + " 商业授权（" + Convert.ToString(rec.durationDays) + " 天 · " + Convert.ToString(newSeats) + " 席位）");
+        AccountEntitlementService.WriteSignedTokens(updatedSess, jwtScopePid, now, w);
+        w.WriteEndObject();
+        this.Ok(w.ToString());
+    }
+
+    [HttpGet]
+    [Route("/api/auth/devices")]
+    [Description("查看当前账号已登记的设备席位")]
+    public async void ListDevices() {
+        if (!this.DbReady()) {
+            this.Fail(503, "5003", "database unavailable");
+            return;
+        }
+        int userId = Filter.ToInt(this.uid, 0);
+        IZanSql orm = ZanSql.FromConnection(this.Held());
+        List<AccountDeviceSeatRecord> rows = await orm.Select<AccountDeviceSeatRecord>()
+            .Where(s => s.userId == userId)
+            .ToListAsync();
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WritePropertyName("devices");
+        w.WriteStartArray();
+        if (rows != null) {
+            for (int i = 0; i < rows.Count; i = i + 1) {
+                AccountDeviceSeatRecord r = rows[i];
+                if (r == null) { continue; }
+                w.WriteStartObject();
+                w.WriteProperty("productId", r.productId);
+                w.WriteProperty("deviceId", r.deviceId);
+                w.WriteProperty("firstSeenUnix", r.firstSeenUnix);
+                w.WriteProperty("lastSeenUnix", r.lastSeenUnix);
+                w.WriteEndObject();
+            }
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
+        this.Ok(w.ToString());
+    }
+}

@@ -8,7 +8,7 @@ namespace Zan.Account;
 
 // 统一账户 HTTP(S) 客户端：
 //   - 默认对接 Zan.Mvc 标准路径（/api/auth/login、/api/auth/me、/api/auth/logout）及扩展路径
-//     （/api/auth/refresh、/api/auth/entitlements/verify）；
+//     （/api/auth/refresh、/api/auth/entitlements/verify、/api/auth/entitlements/redeem）；
 //   - 同时携带 Authorization: Bearer 与 Cookie: <cookieName>=<token>，无缝兼容网站 MVC 与桌面端/微服务。
 public class AccountClient {
     public string serverUrl;
@@ -20,6 +20,7 @@ public class AccountClient {
     public string logoutPath;
     public string refreshPath;
     public string verifyEntitlementPath;
+    public string redeemCodePath;
     public int timeoutMs;
 
     public AccountClient(string serverUrl, string appId, string deviceId) {
@@ -32,6 +33,7 @@ public class AccountClient {
         this.logoutPath = MvcAccountContract.DefaultLogoutPath;
         this.refreshPath = MvcAccountContract.DefaultRefreshPath;
         this.verifyEntitlementPath = MvcAccountContract.DefaultVerifyEntitlementPath;
+        this.redeemCodePath = MvcAccountContract.DefaultRedeemCodePath;
         this.timeoutMs = 10000;
     }
 
@@ -55,6 +57,9 @@ public class AccountClient {
         if (this.appId != "") {
             cli.SetHeader("X-Zan-App", this.appId);
             cli.SetHeader("X-Product-Id", this.appId);
+        }
+        if (this.deviceId != "") {
+            cli.SetHeader("X-Device-Id", this.deviceId);
         }
         return cli;
     }
@@ -190,6 +195,43 @@ public class AccountClient {
             return MvcAccountContract.ParseVerifyEntitlementResponse(status, respBody, pid, fk, session);
         } catch (Exception ex) {
             return AccountEntitlementVerifyResult.Deny(pid, fk, "community", "连接服务端权益校验失败: " + ex.Message, false, 0);
+        } finally {
+            try { cli.Close(); } catch (Exception) { }
+        }
+    }
+
+    // 在线兑换商业激活码：POST /api/auth/entitlements/redeem，自动刷新当前会话 RS256 权益令牌与协同 JWT。
+    public async AccountRedeemResult RedeemActivationCodeAsync(
+        AccountSession session, string activationCode, string productId) {
+        if (session == null || !session.IsAuthenticated()) {
+            return AccountRedeemResult.Failure(401, "请先登录账户后再兑换激活码");
+        }
+        string cleanCode = activationCode == null ? "" : activationCode.Trim();
+        if (cleanCode == "") {
+            return AccountRedeemResult.Failure(400, "请输入有效的商业激活码");
+        }
+        string pid = (productId != null && productId.Trim() != "")
+            ? productId.Trim().ToLower()
+            : this.appId;
+        string basePath = "";
+        string openErr = "";
+        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        if (cli == null) {
+            return AccountRedeemResult.Failure(0, openErr);
+        }
+        try {
+            this.AttachSessionHeaders(cli, session);
+            cli.SetHeader("Content-Type", "application/x-www-form-urlencoded");
+            string form = "code=" + AccountClient.FormEncode(cleanCode);
+            if (pid != "") { form = form + "&productId=" + AccountClient.FormEncode(pid); }
+            if (this.deviceId != "") { form = form + "&deviceId=" + AccountClient.FormEncode(this.deviceId); }
+            string reqPath = AccountEndpointPolicy.JoinPath(basePath, this.redeemCodePath);
+            HttpResponse resp = await cli.SendAsync("POST", reqPath, form);
+            int status = resp != null ? resp.statusCode : 0;
+            string respBody = resp != null && resp.body != null ? resp.body : "";
+            return MvcAccountContract.ParseRedeemResponse(status, respBody, session);
+        } catch (Exception ex) {
+            return AccountRedeemResult.Failure(0, "连接授权服务器兑换失败: " + ex.Message);
         } finally {
             try { cli.Close(); } catch (Exception) { }
         }

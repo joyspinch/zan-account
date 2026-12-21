@@ -14,9 +14,10 @@ using Zan.Web;
 namespace Zan.Account.Server;
 
 // 商业账号与权益签发核心服务：
-//   - 持久化在 Zan.Mvc 的 SQLite / SQL 数据库（sys_user + account_entitlement）；
+//   - 持久化在 Zan.Mvc 的 SQLite / SQL 数据库（sys_user + account_entitlement + account_activation_code + account_device_seat）；
 //   - 使用 RSA 私钥签发 RS256 entitlementToken（客户端可用内置公钥离线验签）；
-//   - 使用共享密钥签发 HS256 collabJwt（Zan.Collab WebSocket 协同服务无状态验签）。
+//   - 使用共享密钥签发 HS256 collabJwt（Zan.Collab WebSocket 协同服务无状态验签）；
+//   - 支持激活码签发/兑换、权益吊销与设备席位治理。
 public static class AccountEntitlementService {
     private static RsaKey privateKey = null;
     private static string publicKeyPem = "";
@@ -76,7 +77,7 @@ public static class AccountEntitlementService {
         return publicKeyPem;
     }
 
-    // 幂等初始化默认演示账号与商业权益（私有化生产部署可通过 ZAN_ACCOUNT_SKIP_DEMO_SEED=1 关闭演示账号）。
+    // 幂等初始化默认演示账号、权益与测试激活码（生产部署可通过 ZAN_ACCOUNT_SKIP_DEMO_SEED=1 关闭演示数据）。
     public static async bool SeedDefaultsAsync(IDbConnection db) {
         if (db == null) { return false; }
         IZanSql orm = ZanSql.FromConnection(db);
@@ -103,7 +104,34 @@ public static class AccountEntitlementService {
         if (freeId > 0) {
             await UpsertEntitlementAsync(db, freeId, "zan_suite", "community", "active", 1, 0L);
         }
+
+        await EnsureActivationCodeAsync(orm, "ZAN-PRO-2026-SUITE", "zan_suite", "pro", 5, 365, 1000, 0L, now);
         return true;
+    }
+
+    private static async bool EnsureActivationCodeAsync(IZanSql orm, string code, string productId,
+        string edition, int seats, int durationDays, int maxUses, long expiresUnix, long now) {
+        string clean = code.Trim().ToUpper();
+        AccountActivationCodeRecord existing = await orm.Select<AccountActivationCodeRecord>()
+            .Where(c => c.code == clean)
+            .FirstAsync();
+        if (existing != null && existing.id > 0) {
+            return true;
+        }
+        AccountActivationCodeRecord rec = new AccountActivationCodeRecord();
+        rec.code = clean;
+        rec.productId = productId;
+        rec.edition = edition;
+        rec.seats = seats > 0 ? seats : 1;
+        rec.durationDays = durationDays > 0 ? durationDays : 365;
+        rec.maxUses = maxUses > 0 ? maxUses : 1;
+        rec.usedCount = 0;
+        rec.status = "active";
+        rec.expiresUnix = expiresUnix;
+        rec.createdAt = now;
+        rec.updatedAt = now;
+        int _id = await orm.Insert<AccountActivationCodeRecord>(rec).ExecuteIdentityAsync();
+        return _id > 0;
     }
 
     private static async int EnsureUserAsync(IZanSql orm, string username, string rawPassword, string nickname, string email, long now) {
@@ -150,11 +178,6 @@ public static class AccountEntitlementService {
             .Where(r => r.userId == userId && r.productId == pid)
             .FirstAsync();
         if (existing != null && existing.id > 0) {
-            existing.edition = ed;
-            existing.status = st;
-            existing.seats = stSeats;
-            existing.expiresUnix = expiresUnix;
-            existing.updatedAt = now;
             int _aff = await orm.Update<AccountEntitlementRecord>()
                 .Set(r => r.edition, ed)
                 .Set(r => r.status, st)
@@ -177,6 +200,68 @@ public static class AccountEntitlementService {
         rec.updatedAt = now;
         int _ins = await orm.Insert<AccountEntitlementRecord>(rec).ExecuteIdentityAsync();
         return _ins > 0;
+    }
+
+    public static string GenerateActivationCode() {
+        string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        byte[] rnd = RandomNumberGenerator.GetBytes(12);
+        if (rnd == null || rnd.Length < 12) {
+            return "ZAN-PRO-" + Convert.ToString(WebApp.NowSeconds());
+        }
+        string outStr = "ZAN";
+        for (int g = 0; g < 3; g = g + 1) {
+            outStr = outStr + "-";
+            for (int k = 0; k < 4; k = k + 1) {
+                int idx = (rnd[g * 4 + k] & 255) % alphabet.Length;
+                outStr = outStr + alphabet.Substring(idx, 1);
+            }
+        }
+        return outStr;
+    }
+
+    // 检查并登记设备席位（deviceId 为空或席位未超限时放行；超限时拒绝新设备）。
+    public static async bool CheckAndRecordDeviceSeatAsync(IDbConnection db, int userId, string productId,
+        string deviceId, int maxSeats, long now, out int activeSeats) {
+        activeSeats = 0;
+        if (db == null || userId <= 0) { return true; }
+        string dev = deviceId == null ? "" : deviceId.Trim();
+        if (dev == "") { return true; }
+        string pid = (productId == null || productId.Trim() == "") ? "zan_suite" : productId.Trim().ToLower();
+        int limit = maxSeats > 0 ? maxSeats : 1;
+
+        IZanSql orm = ZanSql.FromConnection(db);
+        List<AccountDeviceSeatRecord> seats = await orm.Select<AccountDeviceSeatRecord>()
+            .Where(s => s.userId == userId && s.productId == pid)
+            .ToListAsync();
+        AccountDeviceSeatRecord matched = null;
+        if (seats != null) {
+            activeSeats = seats.Count;
+            for (int i = 0; i < seats.Count; i = i + 1) {
+                if (seats[i] != null && seats[i].deviceId == dev) {
+                    matched = seats[i];
+                    break;
+                }
+            }
+        }
+        if (matched != null) {
+            int _u = await orm.Update<AccountDeviceSeatRecord>()
+                .Set(s => s.lastSeenUnix, now)
+                .Where(s => s.id == matched.id)
+                .ExecuteAffrowsAsync();
+            return true;
+        }
+        if (activeSeats >= limit) {
+            return false;
+        }
+        AccountDeviceSeatRecord rec = new AccountDeviceSeatRecord();
+        rec.userId = userId;
+        rec.productId = pid;
+        rec.deviceId = dev;
+        rec.firstSeenUnix = now;
+        rec.lastSeenUnix = now;
+        int _id = await orm.Insert<AccountDeviceSeatRecord>(rec).ExecuteIdentityAsync();
+        activeSeats = activeSeats + 1;
+        return true;
     }
 
     public static async AccountSession BuildSessionForUserAsync(IDbConnection db, string uid, string deviceId) {
@@ -219,7 +304,7 @@ public static class AccountEntitlementService {
         return sess;
     }
 
-    private static string BuildEntitlementsMapJson(AccountSession sess) {
+    public static string BuildEntitlementsMapJson(AccountSession sess) {
         JsonValue entObj = JsonValue.NewObject();
         if (sess != null && sess.entitlements != null) {
             List<string> keys = sess.entitlements.Keys;
@@ -232,6 +317,26 @@ public static class AccountEntitlementService {
             }
         }
         return entObj.ToJson();
+    }
+
+    public static void WriteSignedTokens(AccountSession sess, string productId, long now, JsonWriter writer) {
+        InitKeys();
+        long offlineUntil = now + offlineGraceSeconds;
+        writer.WriteProperty("serverUnix", now);
+        writer.WriteProperty("offlineUntil", offlineUntil);
+        if (privateKey != null && privateKey.HasPrivateKey()) {
+            string etok = AccountEntitlementToken.IssueRs256(sess, privateKey, tokenTtlSeconds, offlineGraceSeconds, now);
+            if (etok != "") {
+                writer.WriteProperty("entitlementToken", etok);
+            }
+        }
+        if (collabSecret != "" && collabSecret.Length >= 16) {
+            string cjwt = AccountJwtBridge.IssueCollabJwtHs256(sess, productId, collabSecret, 86400L, now);
+            if (cjwt != "") {
+                writer.WriteProperty("collabJwt", cjwt);
+            }
+        }
+        writer.WriteRawProperty("entitlements", BuildEntitlementsMapJson(sess));
     }
 
     // MvcHooks.OnAuthPayloadWriter 回调：为 /api/auth/login 与 /api/auth/me 注入 RS256 权益令牌 + HS256 协同 JWT。
@@ -249,31 +354,16 @@ public static class AccountEntitlementService {
 
         AccountSession sess = await BuildSessionForUserAsync(db, uid, deviceId);
         long now = WebApp.NowSeconds();
-        long offlineUntil = now + offlineGraceSeconds;
 
         if (action == "login") {
             writer.WriteProperty("uid", sess.userId);
         }
         writer.WriteProperty("username", sess.username);
         writer.WriteProperty("displayName", sess.displayName);
-        writer.WriteProperty("offlineUntil", offlineUntil);
-
-        if (privateKey != null && privateKey.HasPrivateKey()) {
-            string etok = AccountEntitlementToken.IssueRs256(sess, privateKey, tokenTtlSeconds, offlineGraceSeconds, now);
-            if (etok != "") {
-                writer.WriteProperty("entitlementToken", etok);
-            }
-        }
-        if (collabSecret != "" && collabSecret.Length >= 16) {
-            string cjwt = AccountJwtBridge.IssueCollabJwtHs256(sess, productId, collabSecret, 86400L, now);
-            if (cjwt != "") {
-                writer.WriteProperty("collabJwt", cjwt);
-            }
-        }
-        writer.WriteRawProperty("entitlements", BuildEntitlementsMapJson(sess));
+        WriteSignedTokens(sess, productId, now, writer);
     }
 
-    // MvcHooks.OnAuthEntitlementVerify 回调：实时校验 POST /api/auth/entitlements/verify 并续签 RS256 权益令牌。
+    // MvcHooks.OnAuthEntitlementVerify 回调：实时校验 POST /api/auth/entitlements/verify、核验设备席位并续签 RS256 权益令牌。
     public static async bool OnAuthEntitlementVerify(IDbConnection db, HttpContext ctx, string uid, TenantScope scope,
         string product, string feature, string deviceId, JsonWriter writer) {
         InitKeys();
@@ -286,35 +376,32 @@ public static class AccountEntitlementService {
 
         AccountSession sess = await BuildSessionForUserAsync(db, uid, dev);
         long now = WebApp.NowSeconds();
-        long offlineUntil = now + offlineGraceSeconds;
         AccountEntitlement eff = sess.EffectiveEntitlement(pid, now);
         bool allowed = feat == "" ? true : eff.AllowsFeature(feat);
         string reason = allowed
             ? ("服务端已核验商业权益: " + eff.edition)
             : ("当前版本（" + eff.edition + "）未包含商业功能: " + feat);
 
+        int uidInt = Filter.ToInt(uid, 0);
+        int activeSeats = 0;
+        if (allowed && eff.IsCommercialPaid() && uidInt > 0 && dev != "") {
+            string seatScope = eff.productId != "" ? eff.productId : pid;
+            bool seatOk = await CheckAndRecordDeviceSeatAsync(db, uidInt, seatScope, dev, eff.seats, now, out activeSeats);
+            if (!seatOk) {
+                allowed = false;
+                reason = "当前商业授权设备席位已满（上限 " + Convert.ToString(eff.seats) + " 台），请联系管理员释放旧设备或扩容席位";
+            }
+        }
+
         writer.WriteProperty("allowed", allowed);
         writer.WriteProperty("product", pid);
         writer.WriteProperty("feature", feat);
         writer.WriteProperty("edition", eff.edition);
         writer.WriteProperty("status", eff.status);
+        writer.WriteProperty("activeSeats", activeSeats);
+        writer.WriteProperty("maxSeats", eff.seats);
         writer.WriteProperty("reason", reason);
-        writer.WriteProperty("serverUnix", now);
-        writer.WriteProperty("offlineUntil", offlineUntil);
-
-        if (privateKey != null && privateKey.HasPrivateKey()) {
-            string etok = AccountEntitlementToken.IssueRs256(sess, privateKey, tokenTtlSeconds, offlineGraceSeconds, now);
-            if (etok != "") {
-                writer.WriteProperty("entitlementToken", etok);
-            }
-        }
-        if (collabSecret != "" && collabSecret.Length >= 16) {
-            string cjwt = AccountJwtBridge.IssueCollabJwtHs256(sess, pid, collabSecret, 86400L, now);
-            if (cjwt != "") {
-                writer.WriteProperty("collabJwt", cjwt);
-            }
-        }
-        writer.WriteRawProperty("entitlements", BuildEntitlementsMapJson(sess));
+        WriteSignedTokens(sess, pid, now, writer);
         return true;
     }
 

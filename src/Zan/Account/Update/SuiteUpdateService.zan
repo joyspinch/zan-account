@@ -1,0 +1,677 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Zan.Account;
+using Zan.AppUpdate;
+using Zan.Json;
+using Zan.Net.Http;
+using Zan.Net.Http.Client;
+
+namespace Zan.Account.Update;
+
+// 跨应用通用自动更新检查结果。
+public class SuiteUpdateCheckResult {
+    public bool ok;
+    public bool hasUpdate;
+    public bool signatureVerified;
+    public bool filteredByChannel;
+    public string channel;
+    public string currentVersion;
+    public string remoteVersion;
+    public string releaseDate;
+    public string changelog;
+    public string packageUrl;
+    public long packageSize;
+    public string manifestSource;
+    public string signerInfo;
+    public string errorMessage;
+    public UpdateManifest manifest;
+
+    public SuiteUpdateCheckResult() {
+        this.ok = false;
+        this.hasUpdate = false;
+        this.signatureVerified = false;
+        this.filteredByChannel = false;
+        this.channel = "stable";
+        this.currentVersion = "1.0.0";
+        this.remoteVersion = "";
+        this.releaseDate = "";
+        this.changelog = "";
+        this.packageUrl = "";
+        this.packageSize = 0L;
+        this.manifestSource = "";
+        this.signerInfo = "";
+        this.errorMessage = "";
+        this.manifest = null;
+    }
+}
+
+// 跨应用自动更新下载与安装结果。
+public class SuiteUpdateApplyResult {
+    public bool ok;
+    public bool needsRestart;
+    public bool stagedOnly;
+    public string targetVersion;
+    public string stagedPath;
+    public string message;
+
+    public SuiteUpdateApplyResult() {
+        this.ok = false;
+        this.needsRestart = false;
+        this.stagedOnly = false;
+        this.targetVersion = "";
+        this.stagedPath = "";
+        this.message = "";
+    }
+}
+
+// Zan 套件通用商业级自动更新与环境诊断服务（基于 Zan.AppUpdate）：
+//   - 信任锚优先级：安装目录本地公钥 -> 编译期内嵌 AccountReleaseConfig 更新公钥 -> 环境变量（仅未锁定时允许）；
+//   - 严格校验 RSA 清单签名、渠道过滤（stable/beta/canary）、SemVer 防降级与整包 SHA-256；
+//   - 升级前创建原子回滚快照（update_backup/），支持一键回滚；macOS .app 包自动识别并执行暂存解包保护代码签名。
+public static class SuiteUpdateService {
+    static int downloadSeq = 0;
+
+    public static string NormalizeChannel(string channel) {
+        if (channel == null) { return "stable"; }
+        string lo = channel.Trim().ToLower();
+        if (lo == "stable" || lo == "beta" || lo == "canary") { return lo; }
+        return "stable";
+    }
+
+    public static bool ChannelAllowsVersion(string channel, string remoteVersion) {
+        if (remoteVersion == null || remoteVersion.Trim() == "") { return false; }
+        string ch = SuiteUpdateService.NormalizeChannel(channel);
+        string lo = remoteVersion.Trim().ToLower();
+        if (ch == "canary") { return true; }
+        bool isAlpha = lo.IndexOf("-alpha") >= 0 || lo.IndexOf("-canary") >= 0 || lo.IndexOf("-dev") >= 0;
+        bool isBeta = lo.IndexOf("-beta") >= 0 || lo.IndexOf("-rc") >= 0;
+        if (ch == "beta") { return !isAlpha; }
+        return !isAlpha && !isBeta;
+    }
+
+    public static string ExePath() {
+        try {
+            string p = Environment.ProcessPath;
+            return p == null ? "" : p.Replace("\\", "/");
+        } catch (Exception) {
+            return "";
+        }
+    }
+
+    public static string ExeDir() {
+        string p = SuiteUpdateService.ExePath();
+        if (p == "") { return "."; }
+        string d = Path.GetDirectoryName(p);
+        return (d == null || d == "") ? "." : d.Replace("\\", "/");
+    }
+
+    public static string OsName() {
+        #if WINDOWS
+        return "Windows";
+        #elif LINUX
+        return "Linux";
+        #else
+        return "macOS";
+        #endif
+    }
+
+    static string SafeReadSmallText(string path) {
+        if (path == null || path == "" || !File.Exists(path)) { return ""; }
+        try {
+            long sz = File.GetSize64(path);
+            if (sz <= 0L || sz > 65536L) { return ""; }
+            return File.ReadAllText(path);
+        } catch (Exception) {
+            return "";
+        }
+    }
+
+    public static bool ConfigureTrustedSigner(string appDir, out string signerDesc) {
+        string dir = (appDir != null && appDir != "") ? appDir : SuiteUpdateService.ExeDir();
+        string localPem = dir + "/update_pubkey.pem";
+        string rawPem = SuiteUpdateService.SafeReadSmallText(localPem);
+        if (rawPem != "" && AppUpdater.SetTrustedSignerPemBundle(rawPem)) {
+            signerDesc = "安装目录公钥 (" + localPem + ")";
+            return true;
+        }
+        string localKeys = dir + "/update_keys.txt";
+        string rawKeys = SuiteUpdateService.SafeReadSmallText(localKeys).Replace("\r\n", "\n").Trim();
+        if (rawKeys != "" && AppUpdater.SetTrustedSigners(rawKeys)) {
+            signerDesc = "安装目录密钥集 (" + localKeys + ")";
+            return true;
+        }
+
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        if (rel != null) {
+            string embPem = rel.ResolveUpdatePublicKeyPem();
+            if (embPem != "" && AppUpdater.SetTrustedSignerPemBundle(embPem)) {
+                signerDesc = rel.fromEmbedded ? "发布包内嵌 RSA 公钥" : "发布配置 RSA 公钥";
+                return true;
+            }
+        }
+
+        if (rel == null || !rel.fromEmbedded || rel.allowExternalOverride) {
+            string envFile = Environment.GetEnvironmentVariable("ZAN_UPDATE_PUBLIC_KEY_FILE");
+            string rawEnv = SuiteUpdateService.SafeReadSmallText(envFile);
+            if (rawEnv != "" && (AppUpdater.SetTrustedSignerPemBundle(rawEnv) || AppUpdater.SetTrustedSigners(rawEnv))) {
+                signerDesc = "环境变量公钥 (" + envFile + ")";
+                return true;
+            }
+        }
+
+        AppUpdater.SetTrustedSigners("");
+        signerDesc = "未配置更新签名公钥";
+        return false;
+    }
+
+    public static bool IsInsideMacAppBundle(string targetRoot) {
+        if (targetRoot == null || targetRoot == "") { return false; }
+        string norm = targetRoot.Replace("\\", "/").ToLower();
+        return norm.IndexOf(".app/contents/macos") >= 0;
+    }
+
+    static bool IsAllowedUpdateHttpUrl(string url, out bool useTls, out string host, out int port, out string basePath, out string err) {
+        err = "";
+        useTls = false;
+        host = "";
+        port = 80;
+        basePath = "/";
+        if (!AccountEndpointPolicy.ParseHttpUrl(url, out useTls, out host, out port, out basePath)) {
+            err = "更新源地址格式无效";
+            return false;
+        }
+        if (useTls || AccountEndpointPolicy.IsLoopbackHost(host)) {
+            return true;
+        }
+        string allowInsecure = Environment.GetEnvironmentVariable("ZAN_UPDATE_ALLOW_INSECURE_HTTP");
+        if (allowInsecure != null && (allowInsecure.Trim() == "1" || allowInsecure.Trim().ToLower() == "true")) {
+            return true;
+        }
+        err = "安全策略要求非本机更新源必须使用 HTTPS";
+        return false;
+    }
+
+    static string StripFileUri(string raw) {
+        if (raw == null) { return ""; }
+        string s = raw.Trim();
+        if (s.StartsWith("file:///")) {
+            string after = s.Substring(8);
+            if (after.Length >= 2 && (after[1] & 255) == 58) { return after; }
+            return "/" + after;
+        }
+        if (s.StartsWith("file://")) { return s.Substring(7); }
+        return s;
+    }
+
+    public static async SuiteUpdateCheckResult CheckForUpdatesAsync(
+        string feedOrManifest, string currentVersion, string channel, string appDir, bool requireSigned) {
+        SuiteUpdateCheckResult res = new SuiteUpdateCheckResult();
+        res.currentVersion = (currentVersion != null && currentVersion.Trim() != "") ? currentVersion.Trim() : "1.0.0";
+        res.channel = SuiteUpdateService.NormalizeChannel(channel);
+
+        string signerDesc = "";
+        bool hasSigner = SuiteUpdateService.ConfigureTrustedSigner(appDir, out signerDesc);
+        res.signerInfo = signerDesc;
+
+        string feed = feedOrManifest == null ? "" : feedOrManifest.Trim();
+        if (feed == "") {
+            feed = AccountReleaseConfig.Current().ResolveUpdateServerUrl("");
+        }
+        if (feed == "") {
+            res.errorMessage = "未配置自动更新源地址（可在私有化发布配置 updateServerUrl 中内嵌或手动填写）";
+            return res;
+        }
+
+        string rawManifest = "";
+        if (feed.StartsWith("http://") || feed.StartsWith("https://")) {
+            bool useTls = false;
+            string host = "";
+            int port = 80;
+            string reqPath = "/";
+            string urlErr = "";
+            if (!SuiteUpdateService.IsAllowedUpdateHttpUrl(feed, out useTls, out host, out port, out reqPath, out urlErr)) {
+                res.errorMessage = urlErr;
+                return res;
+            }
+            if (reqPath == "" || reqPath == "/") {
+                reqPath = "/manifest.json";
+            } else if (!reqPath.ToLower().EndsWith(".json")) {
+                reqPath = reqPath.EndsWith("/") ? (reqPath + "manifest.json") : (reqPath + "/manifest.json");
+            }
+            res.manifestSource = (useTls ? "https://" : "http://") + host + ":" + Convert.ToString(port) + reqPath;
+            HttpClient cli = null;
+            try {
+                cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
+                cli.SetTimeout(12000);
+                HttpResponse resp = await cli.SendAsync("GET", reqPath, "");
+                if (resp != null && resp.statusCode >= 200 && resp.statusCode < 300) {
+                    rawManifest = resp.body == null ? "" : resp.body;
+                } else {
+                    int st = resp != null ? resp.statusCode : 0;
+                    res.errorMessage = st == 404
+                        ? "更新服务器上尚未发布更新清单 (HTTP 404)"
+                        : ("拉取更新清单失败 (HTTP " + Convert.ToString(st) + ")");
+                    return res;
+                }
+            } catch (Exception ex) {
+                res.errorMessage = "无法连接更新服务器: " + ex.Message;
+                return res;
+            } finally {
+                if (cli != null) { try { cli.Close(); } catch (Exception) { } }
+            }
+        } else {
+            string localPath = SuiteUpdateService.StripFileUri(feed).Replace("\\", "/");
+            if (Directory.Exists(localPath)) {
+                localPath = localPath.EndsWith("/") ? (localPath + "manifest.json") : (localPath + "/manifest.json");
+            }
+            res.manifestSource = localPath;
+            if (!File.Exists(localPath)) {
+                res.errorMessage = "未找到本地更新清单: " + localPath;
+                return res;
+            }
+            try {
+                rawManifest = File.ReadAllText(localPath);
+            } catch (Exception ex) {
+                res.errorMessage = "读取更新清单失败: " + ex.Message;
+                return res;
+            }
+        }
+
+        UpdateManifest m = UpdateManifest.Parse(rawManifest);
+        if (m == null || !AppUpdater.ValidManifest(m)) {
+            res.errorMessage = "更新清单格式无效或缺少 SHA-256 完整性校验信息";
+            return res;
+        }
+
+        res.manifest = m;
+        res.remoteVersion = m.version != null ? m.version : "";
+        res.releaseDate = m.releaseDate != null ? m.releaseDate : "";
+        res.changelog = m.changelog != null ? m.changelog : "";
+        res.packageUrl = m.packageUrl != null ? m.packageUrl : "";
+        res.packageSize = m.packageSize;
+
+        bool sigOk = hasSigner && AppUpdater.VerifyManifestSignature(m, null);
+        res.signatureVerified = sigOk;
+        if (requireSigned && !sigOk) {
+            res.ok = false;
+            res.errorMessage = hasSigner
+                ? "更新清单 RSA 签名校验失败，已拦截可疑更新包"
+                : "当前环境未配置可信更新公钥，已拒绝未签名校验的更新";
+            return res;
+        }
+
+        res.ok = true;
+        if (!SuiteUpdateService.ChannelAllowsVersion(res.channel, res.remoteVersion)) {
+            res.filteredByChannel = true;
+            res.hasUpdate = false;
+            return res;
+        }
+        res.hasUpdate = AppUpdater.HasNewVersion(res.currentVersion, res.remoteVersion);
+        return res;
+    }
+
+    static string ResolvePackageUrl(string manifestSource, string packageUrl) {
+        if (packageUrl == null || packageUrl.Trim() == "") { return ""; }
+        string u = packageUrl.Trim();
+        if (u.StartsWith("http://") || u.StartsWith("https://") || u.StartsWith("file://")) {
+            return u;
+        }
+        if (manifestSource != null && (manifestSource.StartsWith("http://") || manifestSource.StartsWith("https://"))) {
+            int lastSlash = manifestSource.LastIndexOf("/");
+            if (lastSlash > 8) {
+                return manifestSource.Substring(0, lastSlash + 1) + u;
+            }
+        }
+        if (manifestSource != null && manifestSource != "") {
+            string dir = Path.GetDirectoryName(manifestSource);
+            if (dir != null && dir != "") {
+                return Path.Combine(dir, u).Replace("\\", "/");
+            }
+        }
+        return u;
+    }
+
+    public static async SuiteUpdateApplyResult DownloadAndApplyAsync(
+        UpdateManifest manifest, string manifestSource, string currentVersion,
+        string targetAppDir, string userDataDir) {
+        SuiteUpdateApplyResult outRes = new SuiteUpdateApplyResult();
+        if (manifest == null || !AppUpdater.ValidManifest(manifest)) {
+            outRes.message = "缺少有效的签名更新清单";
+            return outRes;
+        }
+        outRes.targetVersion = manifest.version;
+        string tgt = (targetAppDir != null && targetAppDir != "") ? targetAppDir : SuiteUpdateService.ExeDir();
+        string dataRoot = (userDataDir != null && userDataDir != "") ? userDataDir : Path.Combine(tgt, "update_data");
+        string signerDesc = "";
+        if (!SuiteUpdateService.ConfigureTrustedSigner(tgt, out signerDesc) || !AppUpdater.VerifyManifestSignature(manifest, null)) {
+            outRes.message = "更新清单 RSA 签名校验未通过（需可信发布者公钥），已终止安装";
+            return outRes;
+        }
+        string curVer = (currentVersion != null && currentVersion != "") ? currentVersion : "1.0.0";
+        if (!AppUpdater.HasNewVersion(curVer, manifest.version)) {
+            outRes.message = "目标版本 v" + manifest.version + " 不高于当前版本 v" + curVer + "（防降级保护已拦截）";
+            return outRes;
+        }
+
+        string pendDir = Path.Combine(dataRoot, "pending_update").Replace("\\", "/");
+        try {
+            Directory.CreateDirectoryRecursive(pendDir);
+        } catch (Exception ex) {
+            outRes.message = "无法创建更新暂存目录: " + ex.Message;
+            return outRes;
+        }
+
+        string pendManifest = pendDir + "/manifest.json";
+        string pendZip = pendDir + "/release.zip";
+        try {
+            manifest.SaveToFile(pendManifest);
+        } catch (Exception ex) {
+            outRes.message = "写入暂存清单失败: " + ex.Message;
+            return outRes;
+        }
+
+        string resolvedPkg = SuiteUpdateService.ResolvePackageUrl(manifestSource, manifest.packageUrl);
+        if (resolvedPkg == "") {
+            outRes.message = "更新清单缺少下载包地址 (packageUrl)";
+            return outRes;
+        }
+
+        if (resolvedPkg.StartsWith("http://") || resolvedPkg.StartsWith("https://")) {
+            bool useTls = false;
+            string host = "";
+            int port = 80;
+            string reqPath = "/";
+            string urlErr = "";
+            if (!SuiteUpdateService.IsAllowedUpdateHttpUrl(resolvedPkg, out useTls, out host, out port, out reqPath, out urlErr)) {
+                outRes.message = urlErr;
+                return outRes;
+            }
+            SuiteUpdateService.downloadSeq = SuiteUpdateService.downloadSeq + 1;
+            string partPath = pendZip + ".part" + Convert.ToString(SuiteUpdateService.downloadSeq);
+            if (File.Exists(partPath)) { try { File.Delete(partPath); } catch (Exception) { } }
+            HttpClient cli = null;
+            try {
+                cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
+                cli.SetTimeout(60000);
+                int n = await cli.DownloadRangeToFileAsync(reqPath, partPath, "");
+                if (n <= 0) {
+                    string dlErr = cli.LastDownloadError();
+                    try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception) { }
+                    outRes.message = (dlErr != null && dlErr != "") ? ("下载更新包失败: " + dlErr) : "下载更新包返回空内容";
+                    return outRes;
+                }
+                if (File.Exists(pendZip)) { File.Delete(pendZip); }
+                File.Copy(partPath, pendZip);
+                try { File.Delete(partPath); } catch (Exception) { }
+            } catch (Exception ex) {
+                try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception) { }
+                outRes.message = "下载更新包异常: " + ex.Message;
+                return outRes;
+            } finally {
+                if (cli != null) { try { cli.Close(); } catch (Exception) { } }
+            }
+        } else {
+            string localZip = SuiteUpdateService.StripFileUri(resolvedPkg).Replace("\\", "/");
+            if (!File.Exists(localZip)) {
+                outRes.message = "未找到更新包文件: " + localZip;
+                return outRes;
+            }
+            try {
+                if (File.Exists(pendZip)) { File.Delete(pendZip); }
+                File.Copy(localZip, pendZip);
+            } catch (Exception ex) {
+                outRes.message = "复制本地更新包失败: " + ex.Message;
+                return outRes;
+            }
+        }
+
+        if (!File.Exists(pendZip) || File.GetSize64(pendZip) != manifest.packageSize) {
+            outRes.message = "更新包字节大小与签名清单不符，已拒绝安装";
+            return outRes;
+        }
+        string actualSha = AppUpdater.HashBytes(File.ReadAllBytes(pendZip));
+        if (actualSha.ToLower() != manifest.packageSha256.ToLower()) {
+            outRes.message = "更新包 SHA-256 校验失败，文件可能损坏或被篡改";
+            return outRes;
+        }
+
+        // macOS .app 包保护：原地部分覆盖二进制会破坏 Apple 代码签名，故解包验证到独立暂存目录提示整包替换。
+        if (SuiteUpdateService.IsInsideMacAppBundle(tgt)) {
+            string stageDir = Path.Combine(dataRoot, "staged_updates/v" + manifest.version).Replace("\\", "/");
+            try {
+                if (Directory.Exists(stageDir)) { Directory.DeleteRecursive(stageDir); }
+                Directory.CreateDirectoryRecursive(stageDir);
+            } catch (Exception ex) {
+                outRes.message = "创建 macOS 暂存更新目录失败: " + ex.Message;
+                return outRes;
+            }
+            if (!AppUpdater.ApplyPackage(pendZip, manifest, stageDir, false, null)) {
+                outRes.message = "解包并验证更新内容失败";
+                return outRes;
+            }
+            outRes.ok = true;
+            outRes.stagedOnly = true;
+            outRes.stagedPath = stageDir;
+            outRes.message = "已验证签名并解包 v" + manifest.version + " 至暂存目录（macOS .app 保持签名完整）: " + stageDir;
+            return outRes;
+        }
+
+        string backupRoot = SuiteUpdateService.RollbackBackupDir(dataRoot);
+        string bakErr = "";
+        SuiteUpdateService.CreateRollbackBackup(tgt, backupRoot, curVer, manifest, out bakErr);
+
+        #if WINDOWS
+        string exePath = SuiteUpdateService.ExePath();
+        string exeName = exePath != "" ? Path.GetFileName(exePath) : "";
+        string exeDir = exePath != "" ? Path.GetDirectoryName(exePath) : "";
+        if (exeName != "" && exeDir != "" && Path.GetFullPath(exeDir).ToLower() == Path.GetFullPath(tgt).ToLower()) {
+            string workDir = Path.Combine(dataRoot, "update_work").Replace("\\", "/");
+            Directory.CreateDirectoryRecursive(workDir);
+            if (UpdateBootstrap.Begin(tgt, pendDir, workDir, manifest, new string[0])) {
+                outRes.ok = true;
+                outRes.needsRestart = true;
+                outRes.message = "已启动热替换引导器，重启后即完成升级至 v" + manifest.version;
+                return outRes;
+            }
+        }
+        #endif
+
+        bool applied = AppUpdater.UpdateTo(curVer, pendManifest, pendZip, tgt, true, null);
+        if (!applied) {
+            outRes.message = "原子事务安装更新包失败（原安装文件保持完整）";
+            return outRes;
+        }
+        outRes.ok = true;
+        outRes.needsRestart = true;
+        outRes.message = "已成功升级至 v" + manifest.version + "（已通过 SHA-256 完整性复检，重启软件后生效）";
+        return outRes;
+    }
+
+    public static string RollbackBackupDir(string userDataDir) {
+        string baseDir = (userDataDir != null && userDataDir != "") ? userDataDir : ".";
+        return Path.Combine(baseDir, "update_backup").Replace("\\", "/");
+    }
+
+    public static bool HasRollbackSnapshot(string userDataDir) {
+        string metaPath = SuiteUpdateService.RollbackBackupDir(userDataDir) + "/rollback_meta.json";
+        return File.Exists(metaPath);
+    }
+
+    static bool IsSafeRel(string rel) {
+        if (rel == null || rel == "") { return false; }
+        string n = rel.Replace("\\", "/");
+        return !n.StartsWith("/") && n.IndexOf("..") < 0 && n.IndexOf(":") < 0;
+    }
+
+    public static bool CreateRollbackBackup(string targetRoot, string backupRoot, string currentVersion, UpdateManifest manifest, out string err) {
+        err = "";
+        if (targetRoot == null || targetRoot == "" || backupRoot == null || backupRoot == "" || manifest == null) {
+            err = "回滚快照参数无效";
+            return false;
+        }
+        try {
+            string filesRoot = backupRoot + "/files";
+            Directory.CreateDirectoryRecursive(filesRoot);
+            JsonValue arr = JsonValue.NewArray();
+            List<string> rels = new List<string>();
+            if (manifest.files != null) {
+                for (int i = 0; i < manifest.files.Count; i = i + 1) {
+                    UpdateFileEntry fe = manifest.files[i];
+                    if (fe != null && SuiteUpdateService.IsSafeRel(fe.path)) {
+                        rels.Add(fe.path.Replace("\\", "/"));
+                    }
+                }
+            }
+            rels.Add("manifest.json");
+            for (int i = 0; i < rels.Count; i = i + 1) {
+                string rel = rels[i];
+                string src = Path.Combine(targetRoot, rel).Replace("\\", "/");
+                if (!File.Exists(src)) { continue; }
+                string dst = Path.Combine(filesRoot, rel).Replace("\\", "/");
+                string dstDir = Path.GetDirectoryName(dst);
+                if (dstDir != null && dstDir != "" && !Directory.Exists(dstDir)) {
+                    Directory.CreateDirectoryRecursive(dstDir);
+                }
+                if (File.Exists(dst)) { File.Delete(dst); }
+                File.Copy(src, dst);
+                arr.AppendStr(rel);
+            }
+            JsonValue meta = JsonValue.NewObject();
+            meta.PutInt("schemaVersion", 1L);
+            meta.PutStr("previousVersion", currentVersion == null ? "1.0.0" : currentVersion);
+            meta.PutStr("targetVersion", manifest.version == null ? "" : manifest.version);
+            meta.PutInt("createdUnix", DateTime.GetCurrentUnixMilliseconds() / 1000L);
+            meta.Put("files", arr);
+            string metaPath = backupRoot + "/rollback_meta.json";
+            string tmp = metaPath + ".tmp";
+            File.WriteAllText(tmp, meta.ToJson() + "\n");
+            File.Move(tmp, metaPath, true);
+            return true;
+        } catch (Exception ex) {
+            err = "创建回滚快照失败: " + ex.Message;
+            return false;
+        }
+    }
+
+    public static bool RollbackLastUpdate(string targetRoot, string userDataDir, out string message) {
+        message = "";
+        string backupRoot = SuiteUpdateService.RollbackBackupDir(userDataDir);
+        string metaPath = backupRoot + "/rollback_meta.json";
+        if (!File.Exists(metaPath)) {
+            message = "当前没有可回滚的历史版本快照";
+            return false;
+        }
+        try {
+            JsonValue meta = JsonValue.Parse(File.ReadAllText(metaPath));
+            if (meta == null || !meta.IsObject()) {
+                message = "回滚快照元数据损坏";
+                return false;
+            }
+            JsonValue arr = meta.Get("files");
+            if (arr == null || !arr.IsArray() || arr.Count() == 0) {
+                message = "回滚快照中没有可恢复的文件";
+                return false;
+            }
+            string filesRoot = backupRoot + "/files";
+            int restored = 0;
+            int n = arr.Count();
+            for (int i = 0; i < n; i = i + 1) {
+                JsonValue it = arr.At(i);
+                if (it == null || !it.IsString()) { continue; }
+                string rel = it.strVal;
+                if (!SuiteUpdateService.IsSafeRel(rel)) { continue; }
+                string src = Path.Combine(filesRoot, rel).Replace("\\", "/");
+                if (!File.Exists(src)) { continue; }
+                string dst = Path.Combine(targetRoot, rel).Replace("\\", "/");
+                string dstDir = Path.GetDirectoryName(dst);
+                if (dstDir != null && dstDir != "" && !Directory.Exists(dstDir)) {
+                    Directory.CreateDirectoryRecursive(dstDir);
+                }
+                string tmp = dst + ".rollback.tmp";
+                File.Copy(src, tmp);
+                File.Move(tmp, dst, true);
+                restored = restored + 1;
+            }
+            if (restored == 0) {
+                message = "回滚快照文件不存在，未恢复任何文件";
+                return false;
+            }
+            string prev = meta.Str("previousVersion", "");
+            message = "已成功回滚 " + Convert.ToString(restored) + " 个文件至 v" + prev + "（请重启软件生效）";
+            return true;
+        } catch (Exception ex) {
+            message = "执行版本回滚失败: " + ex.Message;
+            return false;
+        }
+    }
+
+    public static string BuildDiagnosticsReport(string appName, string appVersion, string productId, string userDataDir) {
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        string title = rel != null ? rel.ResolveAppTitle(appName) : appName;
+        string brand = rel != null ? rel.ResolveBrandName("Zan 套件") : "Zan 套件";
+        string vendor = rel != null ? rel.ResolveVendorName("Zan Software") : "Zan Software";
+        string exePath = SuiteUpdateService.ExePath();
+        string exeDir = SuiteUpdateService.ExeDir();
+        string signerDesc = "";
+        bool hasSigner = SuiteUpdateService.ConfigureTrustedSigner(exeDir, out signerDesc);
+
+        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+        AccountSession sess = AccountSessionStore.Load(userDataDir);
+        string accountLine = "未登录（社区离线模式）";
+        if (sess != null && sess.IsAuthenticated()) {
+            AccountEntitlement ent = sess.EffectiveEntitlementVerified(productId, nowUnix, null, false);
+            accountLine = sess.username + " · " + ent.SummaryLine();
+        }
+
+        string integrityLine = "未部署 manifest.json（开发/单文件运行态）";
+        string localManifest = exeDir + "/manifest.json";
+        if (File.Exists(localManifest)) {
+            UpdateManifest m = UpdateManifest.LoadFromFile(localManifest);
+            if (m != null && hasSigner) {
+                IntegrityReport rep = TamperDetector.Check(exeDir, m, null);
+                integrityLine = rep.isClean
+                    ? ("纯净 (" + Convert.ToString(rep.okCount) + "/" + Convert.ToString(rep.totalChecked) + " 文件通过 SHA-256 校验)")
+                    : ("异常 (缺失 " + Convert.ToString(rep.missingCount) + ", 篡改 " + Convert.ToString(rep.tamperedCount) + ")");
+            } else if (m != null) {
+                integrityLine = "存在清单 v" + m.version + "（未配置公钥）";
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.Append("=== ");
+        sb.Append(title);
+        sb.Append(" 运行与授权诊断报告 ===\n");
+        sb.Append("品牌与发行商: ");
+        sb.Append(brand);
+        sb.Append(" / ");
+        sb.Append(vendor);
+        sb.Append("\n版本与渠道: v");
+        sb.Append(appVersion == null ? "1.0.0" : appVersion);
+        sb.Append(" (");
+        sb.Append(rel != null ? rel.ResolveReleaseChannel("stable") : "stable");
+        sb.Append(")\n操作系统: ");
+        sb.Append(SuiteUpdateService.OsName());
+        sb.Append("\n可执行程序: ");
+        sb.Append(exePath == "" ? "(unknown)" : exePath);
+        sb.Append("\n本地数据目录: ");
+        sb.Append((userDataDir == null || userDataDir == "") ? "(default)" : userDataDir);
+        sb.Append("\n授权服务端点: ");
+        sb.Append(rel != null && rel.ResolveAccountServerUrl("") != "" ? rel.ResolveAccountServerUrl("") : "(未锁定/手动配置)");
+        sb.Append("\n协同服务端点: ");
+        sb.Append(rel != null && rel.ResolveCollabServerUrl("") != "" ? rel.ResolveCollabServerUrl("") : "ws://127.0.0.1:9641/ws");
+        sb.Append("\n自动更新源: ");
+        sb.Append(rel != null && rel.ResolveUpdateServerUrl("") != "" ? rel.ResolveUpdateServerUrl("") : "(未配置)");
+        sb.Append("\n更新信任锚: ");
+        sb.Append(signerDesc);
+        sb.Append("\n完整性自检: ");
+        sb.Append(integrityLine);
+        sb.Append("\n账户与权益: ");
+        sb.Append(accountLine);
+        sb.Append("\n生成时间(UTC Unix): ");
+        sb.Append(Convert.ToString(nowUnix));
+        sb.Append("\n");
+        return sb.ToString();
+    }
+}

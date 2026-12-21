@@ -26,3 +26,51 @@ public class AccountEntitlementRecord {
     public long expiresUnix;
     public long updatedAt;
 }
+
+// 商业授权激活码记录（支持管理员批量签发、使用次数上限、有效期与绑定产品/档位）。
+[Table(Name = "account_activation_code")]
+[Index(Name = "ux_account_activation_code", Fields = "code", IsUnique = true)]
+public class AccountActivationCodeRecord {
+    [Column(IsIdentity = true)]
+    public int id;
+
+    [Column(StringLength = 64, IsNullable = false)]
+    public string code;
+
+    [Column(StringLength = 64, IsNullable = false)]
+    public string productId;
+
+    [Column(StringLength = 32, IsNullable = false)]
+    public string edition;
+
+    public int seats;
+    public int durationDays;
+    public int maxUses;
+    public int usedCount;
+
+    [Column(StringLength = 32, IsNullable = false)]
+    public string status;
+
+    public long expiresUnix;
+    public long createdAt;
+    public long updatedAt;
+}
+
+// 用户设备席位登记表（按 userId + productId + deviceId 唯一约束，用于席位数治理与防滥用）。
+[Table(Name = "account_device_seat")]
+[Index(Name = "ux_account_device_seat", Fields = "userId,productId,deviceId", IsUnique = true)]
+public class AccountDeviceSeatRecord {
+    [Column(IsIdentity = true)]
+    public int id;
+
+    public int userId;
+
+    [Column(StringLength = 64, IsNullable = false)]
+    public string productId;
+
+    [Column(StringLength = 128, IsNullable = false)]
+    public string deviceId;
+
+    public long firstSeenUnix;
+    public long lastSeenUnix;
+}

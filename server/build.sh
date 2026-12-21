@@ -26,5 +26,12 @@ while IFS= read -r f; do
 done < <(find "${SCRIPT_DIR}/src" -name '*.zan' | sort)
 
 echo "[ZanAccountServer] compiling ${#SRC_FILES[@]} files -> ${OUT_BIN}"
-"${ZANC}" "${SEARCH_ARGS[@]}" "${SRC_FILES[@]}" -o "${OUT_BIN}"
+rm -f "${OUT_BIN}" "$(dirname "${OUT_BIN}")"/*.dylib
+"${ZANC}" --no-pullin-filter "${SEARCH_ARGS[@]}" "${SRC_FILES[@]}" -o "${OUT_BIN}"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    for dylib in "$(dirname "${OUT_BIN}")"/*.dylib; do
+        [[ -f "${dylib}" ]] && codesign -f -s - "${dylib}" >/dev/null 2>&1 || true
+    done
+    codesign -f -s - "${OUT_BIN}" >/dev/null 2>&1 || true
+fi
 echo "[ZanAccountServer] build complete: ${OUT_BIN}"

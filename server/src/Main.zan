@@ -13,14 +13,17 @@ public class Program {
     }
 
     static async int Main() {
-        // 确保按需编译加载器包含 Zan.Mvc.Api.AuthController 与本地 EntitlementAdminController 路由。
+        // 确保按需编译加载器包含 Zan.Mvc.Api.AuthController 与本地授权管理/兑换控制器路由。
         string _ctrlAuth = typeof(AuthController).Name;
         string _ctrlAdmin = typeof(EntitlementAdminController).Name;
+        string _ctrlRedeem = typeof(EntitlementRedeemController).Name;
 
         AccountEntitlementService.InitKeys();
         Boot.EnableCsrf(false);
         Boot.RequireDataReady();
         Schema.AddModel(Meta.For<AccountEntitlementRecord>());
+        Schema.AddModel(Meta.For<AccountActivationCodeRecord>());
+        Schema.AddModel(Meta.For<AccountDeviceSeatRecord>());
         Boot.OnAfterSchema(Program.AfterSchemaSeed);
         Boot.OnAuthPayloadWriter(AccountEntitlementService.OnAuthPayloadWriter);
         Boot.OnAuthEntitlementVerify(AccountEntitlementService.OnAuthEntitlementVerify);

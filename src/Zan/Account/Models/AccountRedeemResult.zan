@@ -1,0 +1,51 @@
+using System;
+
+namespace Zan.Account;
+
+// 商业激活码兑换响应结果。
+public class AccountRedeemResult {
+    public bool ok;
+    public int httpStatus;
+    public string productId;
+    public string edition;
+    public int seats;
+    public long expiresUnix;
+    public string message;
+    public string entitlementToken;
+    public string collabJwt;
+
+    public AccountRedeemResult() {
+        this.ok = false;
+        this.httpStatus = 0;
+        this.productId = "";
+        this.edition = "community";
+        this.seats = 1;
+        this.expiresUnix = 0L;
+        this.message = "";
+        this.entitlementToken = "";
+        this.collabJwt = "";
+    }
+
+    public static AccountRedeemResult Success(string productId, string edition, int seats,
+        long expiresUnix, string message, string entitlementToken, string collabJwt, int httpStatus) {
+        AccountRedeemResult r = new AccountRedeemResult();
+        r.ok = true;
+        r.httpStatus = httpStatus;
+        r.productId = productId == null ? "" : productId;
+        r.edition = edition == null ? "pro" : edition;
+        r.seats = seats > 0 ? seats : 1;
+        r.expiresUnix = expiresUnix;
+        r.message = message == null ? "激活码兑换成功" : message;
+        r.entitlementToken = entitlementToken == null ? "" : entitlementToken;
+        r.collabJwt = collabJwt == null ? "" : collabJwt;
+        return r;
+    }
+
+    public static AccountRedeemResult Failure(int httpStatus, string message) {
+        AccountRedeemResult r = new AccountRedeemResult();
+        r.ok = false;
+        r.httpStatus = httpStatus;
+        r.message = (message != null && message != "") ? message : "激活码兑换失败";
+        return r;
+    }
+}

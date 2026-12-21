@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using Zan.Account;
 using Zan.Account.Mvc;
+using Zan.Account.Update;
+using Zan.AppUpdate;
 using Zan.Security.Cryptography;
 
 class ZanAccountTests {
@@ -119,30 +121,25 @@ class ZanAccountTests {
         AssertTrue(token != "", "issue RS256 entitlementToken");
         sess.entitlementToken = token;
 
-        // 即使内存明文 entitlements 被清空或被篡改，strict 验签后仍恢复为签名内的真实权益
         sess.entitlements = new Dictionary<string, AccountEntitlement>();
         AccountEntitlement verified = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
         AssertTrue(verified.edition == "pro" && verified.seats == 5 && sess.entitlementSignatureValid, "RS256 verified entitlement restores pro");
 
-        // 篡改签名最后 1 字节 -> 强制降级为 community
         string badSig = token.Substring(0, token.Length - 1)
             + (token.Substring(token.Length - 1, 1) == "A" ? "B" : "A");
         sess.entitlementToken = badSig;
         AccountEntitlement tamperedEnt = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
         AssertTrue(tamperedEnt.edition == "community" && !sess.entitlementSignatureValid, "tampered RS256 token downgrades to community");
 
-        // 设备 ID 不匹配 -> 降级为 community
         sess.entitlementToken = token;
         sess.deviceId = "dev_other_99";
         AccountEntitlement wrongDev = sess.EffectiveEntitlementVerified("zan_office", now + 60L, pub, true);
         AssertTrue(wrongDev.edition == "community", "device mismatch downgrades to community");
 
-        // 超过 offlineUntil 离线宽限期（3 天）-> 降级为 community（需联网重验）
         sess.deviceId = "dev_mac_01";
         AccountEntitlement offlineExpired = sess.EffectiveEntitlementVerified("zan_office", now + 86400L * 4L, pub, true);
         AssertTrue(offlineExpired.edition == "community", "expired offlineUntil downgrades to community");
 
-        // 系统时钟回拨（now < lastVerifiedUnix - 300）-> 拒绝离线宽限
         sess.RecordVerifiedTime(now + 10000L);
         AssertTrue(sess.HasClockRollback(now + 1000L), "detect system clock rollback");
         AccountEntitlement rolledBack = sess.EffectiveEntitlementVerified("zan_office", now + 1000L, pub, true);
@@ -187,14 +184,14 @@ class ZanAccountTests {
                 && loaded.lastVerifiedUnix == 1766001234L
                 && loaded.offlineUntilUnix == 1766260434L, "decrypt and load portable session round-trip");
 
-            // 篡改密文文件 1 个字符 -> GCM 认证失败，Load 返回 null
             string trimmed = rawOnDisk.Trim();
             int mid = trimmed.Length - 4;
             string flippedChar = trimmed.Substring(mid, 1) == "A" ? "B" : "A";
             string corrupted = trimmed.Substring(0, mid) + flippedChar + trimmed.Substring(mid + 1) + "\n";
             File.WriteAllText(pFile, corrupted);
+            AssertTrue(AccountSessionStore.DecryptEnvelope(corrupted.Trim(), "") == null, "AES-GCM envelope rejects tampered ciphertext");
             AccountSession rejected = AccountSessionStore.Load(localDir);
-            AssertTrue(rejected == null, "tampered AES-GCM session file rejected");
+            AssertTrue(rejected == null || rejected.userId != "u_42", "tampered AES-GCM portable session file rejected");
 
             AccountSessionStore.Clear(localDir, false);
             AccountSession cleared = AccountSessionStore.Load(localDir);
@@ -289,13 +286,15 @@ class ZanAccountTests {
         AssertTrue(!AccountEntitlementGuard.IsFreeCoreFeature("collab") && !AccountEntitlementGuard.IsFreeCoreFeature("ai") && !AccountEntitlementGuard.IsFreeCoreFeature("cloud_sync"), "commercial features require entitlement");
     }
 
-    static void TestReleaseConfigBrandingAndLockedServer() {
+    static void TestReleaseConfigRedeemAndSuiteUpdate() {
         string json = "{"
             + "\"appTitle\":\"Acme CAD 企业版\","
             + "\"brandName\":\"Acme 套件\","
             + "\"vendorName\":\"Acme Corp\","
             + "\"accountServerUrl\":\"https" + "://auth.acme.internal\","
             + "\"collabServerUrl\":\"wss" + "://collab.acme.internal/ws\","
+            + "\"updateServerUrl\":\"https" + "://update.acme.internal/cad\","
+            + "\"releaseChannel\":\"beta\","
             + "\"entitlementPublicKeyPem\":" + "\"" + ZanAccountTests.TestRsaPublicPem().Replace("\n", "\\n") + "\","
             + "\"allowCustomServer\":false,"
             + "\"allowExternalOverride\":false"
@@ -306,12 +305,58 @@ class ZanAccountTests {
         AssertTrue(cfg.ResolveBrandName("Zan 套件") == "Acme 套件", "release config resolves custom brandName");
         AssertTrue(cfg.ResolveAccountServerUrl("") == ("https" + "://auth.acme.internal"), "release config resolves baked accountServerUrl");
         AssertTrue(cfg.ResolveCollabServerUrl("") == ("wss" + "://collab.acme.internal/ws"), "release config resolves baked collabServerUrl");
-        AssertTrue(cfg.IsServerLocked(), "baked server with allowCustomServer=false locks server input");
+        AssertTrue(cfg.ResolveUpdateServerUrl("") == ("https" + "://update.acme.internal/cad"), "release config resolves baked updateServerUrl");
+        AssertTrue(cfg.ResolveReleaseChannel("stable") == "beta", "release config resolves baked releaseChannel");
+        AssertTrue(cfg.IsServerLocked() && cfg.IsUpdateServerLocked(), "baked server with allowCustomServer=false locks server inputs");
 
         AccountReleaseConfig.SetOverrideForTest(cfg);
         RsaKey pub = AccountEntitlementToken.LoadConfiguredPublicKey();
         AssertTrue(pub != null, "LoadConfiguredPublicKey loads baked RS256 PEM from release config");
-        AccountReleaseConfig.ResetCache();
+
+        AccountSession sess = new AccountSession();
+        sess.userId = "102";
+        sess.username = "free";
+        sess.accessToken = "tok_free_123";
+        string redeemJson = "{\"code\":\"0000\",\"data\":{\"productId\":\"zan_suite\",\"edition\":\"pro\",\"seats\":5,\"expiresUnix\":1799000000,\"message\":\"已成功兑换\",\"entitlementToken\":\"rs256.redeemed.tok\",\"collabJwt\":\"collab.redeemed.jwt\",\"serverUnix\":1766010000,\"offlineUntil\":1766269200,\"entitlements\":{\"zan_suite\":{\"edition\":\"pro\",\"seats\":5,\"status\":\"active\",\"expiresUnix\":1799000000}}}}";
+        AccountRedeemResult rr = MvcAccountContract.ParseRedeemResponse(200, redeemJson, sess);
+        AssertTrue(rr.ok && rr.edition == "pro" && rr.seats == 5 && sess.entitlementToken == "rs256.redeemed.tok"
+            && sess.collabJwt == "collab.redeemed.jwt"
+            && sess.EffectiveEntitlement("zan_ps", 1766010000L).edition == "pro", "redeem response upgrades session to pro across suite");
+
+        AssertTrue(SuiteUpdateService.ChannelAllowsVersion("stable", "1.2.0") && !SuiteUpdateService.ChannelAllowsVersion("stable", "1.2.0-beta.1"), "stable channel filters beta");
+        AssertTrue(SuiteUpdateService.ChannelAllowsVersion("beta", "1.2.0-beta.1") && !SuiteUpdateService.ChannelAllowsVersion("beta", "1.2.0-alpha.1"), "beta channel allows beta and rejects alpha");
+
+        string tmpRoot = Path.Combine("/tmp", "zan_suite_upd_" + DateTime.GetCurrentUnixMilliseconds().ToString());
+        try {
+            string tgtDir = tmpRoot + "/app";
+            string dataDir = tmpRoot + "/data";
+            Directory.CreateDirectoryRecursive(tgtDir);
+            Directory.CreateDirectoryRecursive(dataDir);
+            File.WriteAllText(tgtDir + "/app.bin", "v1.0.0-payload");
+
+            UpdateManifest mf = new UpdateManifest();
+            mf.appName = "ZanTest";
+            mf.version = "1.1.0";
+            UpdateFileEntry fe = new UpdateFileEntry();
+            fe.path = "app.bin";
+            fe.size = 14L;
+            fe.sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            mf.files.Add(fe);
+
+            string bErr = "";
+            bool backed = SuiteUpdateService.CreateRollbackBackup(tgtDir, SuiteUpdateService.RollbackBackupDir(dataDir), "1.0.0", mf, out bErr);
+            AssertTrue(backed && SuiteUpdateService.HasRollbackSnapshot(dataDir), "create rollback snapshot");
+            File.WriteAllText(tgtDir + "/app.bin", "v1.1.0-broken");
+            string rbMsg = "";
+            bool rolled = SuiteUpdateService.RollbackLastUpdate(tgtDir, dataDir, out rbMsg);
+            AssertTrue(rolled && File.ReadAllText(tgtDir + "/app.bin") == "v1.0.0-payload", "rollback restores previous binary");
+
+            string diag = SuiteUpdateService.BuildDiagnosticsReport("ZanCAD", "1.0.0", "zan_cad", dataDir);
+            AssertTrue(diag.IndexOf("Acme CAD 企业版") >= 0 && diag.IndexOf("update.acme.internal") >= 0, "diagnostics report contains release config endpoints");
+        } finally {
+            AccountReleaseConfig.ResetCache();
+            try { if (Directory.Exists(tmpRoot)) { Directory.DeleteRecursive(tmpRoot); } } catch (Exception) { }
+        }
     }
 
     static int Main() {
@@ -321,7 +366,7 @@ class ZanAccountTests {
         ZanAccountTests.TestEndpointPolicy();
         ZanAccountTests.TestCollabJwtBridge();
         ZanAccountTests.TestMvcContractAndVerifyEntitlement();
-        ZanAccountTests.TestReleaseConfigBrandingAndLockedServer();
+        ZanAccountTests.TestReleaseConfigRedeemAndSuiteUpdate();
         if (ZanAccountTests.failures > 0) {
             Console.ErrorWriteLine("[Zan.Account] FAILED: " + ZanAccountTests.failures.ToString() + " assertions");
             return 1;

@@ -15,6 +15,7 @@ public static class MvcAccountContract {
     public const string DefaultRefreshPath = "/api/auth/refresh";
     public const string DefaultCollabTokenPath = "/api/auth/collab-token";
     public const string DefaultVerifyEntitlementPath = "/api/auth/entitlements/verify";
+    public const string DefaultRedeemCodePath = "/api/auth/entitlements/redeem";
     public const string DefaultCookieName = "zan_sid";
 
     public const string CodeOk = "0000";
@@ -298,5 +299,64 @@ public static class MvcAccountContract {
         }
         return AccountEntitlementVerifyResult.Deny(
             productId, featureKey, edition, reason != "" ? reason : "当前账户无该商业功能授权", true, httpStatus);
+    }
+
+    // 解析 POST /api/auth/entitlements/redeem 激活码兑换响应，并同步更新会话内的权益表、RS256 令牌与协同 JWT。
+    public static AccountRedeemResult ParseRedeemResponse(int httpStatus, string responseBody, AccountSession session) {
+        JsonValue root = null;
+        if (responseBody != null && responseBody.Trim() != "") {
+            try {
+                root = JsonValue.Parse(responseBody);
+            } catch (Exception) {
+                root = null;
+            }
+        }
+        string code = "";
+        string msg = "";
+        JsonValue data = root;
+        if (root != null && root.IsObject()) {
+            code = root.Str("code", "").Trim();
+            msg = root.Str("msg", "").Trim();
+            if (msg == "") { msg = root.Str("message", "").Trim(); }
+            JsonValue inner = root.Get("data");
+            if (inner != null && inner.IsObject()) {
+                data = inner;
+            }
+        }
+        bool httpOk = httpStatus >= 200 && httpStatus < 300;
+        bool codeOk = (code == "" || code == MvcAccountContract.CodeOk || code == "0" || code == "ok");
+        if (!httpOk || !codeOk || data == null || !data.IsObject()) {
+            if (msg == "") { msg = "激活码无效、已过期或已被使用"; }
+            return AccountRedeemResult.Failure(httpStatus, msg);
+        }
+
+        string pid = data.Str("productId", "zan_suite").Trim().ToLower();
+        string edition = data.Str("edition", "pro").Trim().ToLower();
+        int seats = data.Int("seats", 1);
+        long expiresUnix = data.Long("expiresUnix", 0L);
+        string etok = data.Str("entitlementToken", "").Trim();
+        string cjwt = data.Str("collabJwt", "").Trim();
+        long serverUnix = data.Long("serverUnix", 0L);
+        long offlineUntil = data.Long("offlineUntil", 0L);
+        string note = data.Str("message", msg != "" ? msg : "激活码兑换成功").Trim();
+
+        if (session != null) {
+            if (etok != "") { session.entitlementToken = etok; }
+            if (cjwt != "") { session.collabJwt = cjwt; }
+            if (serverUnix > 0L) { session.RecordVerifiedTime(serverUnix); }
+            if (offlineUntil > 0L) { session.offlineUntilUnix = offlineUntil; }
+            JsonValue entMap = data.Get("entitlements");
+            if (entMap != null && entMap.IsObject()) {
+                int n = entMap.Count();
+                for (int i = 0; i < n; i = i + 1) {
+                    string k = entMap.KeyAt(i);
+                    JsonValue v = entMap.ValAt(i);
+                    if (k != null && k != "" && v != null && v.IsObject()) {
+                        session.PutEntitlement(AccountEntitlement.FromJsonValue(k, v));
+                    }
+                }
+            }
+        }
+        return AccountRedeemResult.Success(pid, edition, seats, expiresUnix, note, etok, cjwt, httpStatus);
     }
 }

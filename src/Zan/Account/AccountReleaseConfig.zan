@@ -7,7 +7,7 @@ namespace Zan.Account;
 
 // 发布期与私有化部署配置（支持编译期 --embed 内嵌进可执行文件，实现开箱即用、零环境变量、防篡改与 OEM 品牌化）：
 //   1. 编译发布时通过 --embed release/zan_release.json=zan_release.json 打入二进制；
-//   2. 当 allowExternalOverride=false（商业锁死发行版默认）时，忽略外部文件与环境变量，防止篡改授权地址或公钥；
+//   2. 当 allowExternalOverride=false（商业锁死发行版默认）时，忽略外部文件与环境变量，防止篡改授权地址、更新源或公钥；
 //   3. 当 allowExternalOverride=true（或未内嵌配置）时，支持同级/config/zan_release.json 及环境变量覆盖，方便私有化免重编部署与本地联调。
 public class AccountReleaseConfig {
     public const string EmbeddedResourceName = "zan_release.json";
@@ -19,7 +19,12 @@ public class AccountReleaseConfig {
     public string supportUrl;
     public string accountServerUrl;
     public string collabServerUrl;
+    public string updateServerUrl;
+    public string releaseChannel;
     public string entitlementPublicKeyPem;
+    public string updatePublicKeyPem;
+    public string eulaUrl;
+    public string privacyUrl;
     public bool allowCustomServer;
     public bool allowExternalOverride;
     public bool fromEmbedded;
@@ -34,7 +39,12 @@ public class AccountReleaseConfig {
         this.supportUrl = "";
         this.accountServerUrl = "";
         this.collabServerUrl = "";
+        this.updateServerUrl = "";
+        this.releaseChannel = "stable";
         this.entitlementPublicKeyPem = "";
+        this.updatePublicKeyPem = "";
+        this.eulaUrl = "";
+        this.privacyUrl = "";
         this.allowCustomServer = true;
         this.allowExternalOverride = true;
         this.fromEmbedded = false;
@@ -134,13 +144,27 @@ public class AccountReleaseConfig {
         s = root.Str("collabServerUrl", "").Trim();
         if (s != "") { this.collabServerUrl = s; }
 
+        s = root.Str("updateServerUrl", "").Trim();
+        if (s != "") { this.updateServerUrl = s; }
+
+        s = root.Str("releaseChannel", "").Trim().ToLower();
+        if (s == "stable" || s == "beta" || s == "canary") { this.releaseChannel = s; }
+
         s = root.Str("entitlementPublicKeyPem", "").Trim();
         if (s != "") { this.entitlementPublicKeyPem = s.Replace("\\n", "\n"); }
+
+        s = root.Str("updatePublicKeyPem", "").Trim();
+        if (s != "") { this.updatePublicKeyPem = s.Replace("\\n", "\n"); }
+
+        s = root.Str("eulaUrl", "").Trim();
+        if (s != "") { this.eulaUrl = s; }
+
+        s = root.Str("privacyUrl", "").Trim();
+        if (s != "") { this.privacyUrl = s; }
 
         if (root.Has("allowCustomServer")) {
             this.allowCustomServer = root.Bool("allowCustomServer", this.allowCustomServer);
         } else if (isEmbedded && this.accountServerUrl != "") {
-            // 内嵌了授权地址且未显式允许修改时，默认锁定服务器地址以提供商业化简洁登录体验
             this.allowCustomServer = false;
         }
 
@@ -148,7 +172,6 @@ public class AccountReleaseConfig {
             if (root.Has("allowExternalOverride")) {
                 this.allowExternalOverride = root.Bool("allowExternalOverride", false);
             } else {
-                // 内嵌发布配置默认关闭外部覆写，确保防篡改；私有化灵活包可显式设为 true
                 this.allowExternalOverride = false;
             }
         }
@@ -167,6 +190,15 @@ public class AccountReleaseConfig {
         v = Environment.GetEnvironmentVariable("ZAN_COLLAB_SERVER_URL");
         if (v != null && v.Trim() != "") { this.collabServerUrl = v.Trim(); }
 
+        v = Environment.GetEnvironmentVariable("ZAN_UPDATE_SERVER_URL");
+        if (v != null && v.Trim() != "") { this.updateServerUrl = v.Trim(); }
+
+        v = Environment.GetEnvironmentVariable("ZAN_RELEASE_CHANNEL");
+        if (v != null) {
+            string ch = v.Trim().ToLower();
+            if (ch == "stable" || ch == "beta" || ch == "canary") { this.releaseChannel = ch; }
+        }
+
         v = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_PEM");
         if (v != null && v.Trim() != "") {
             this.entitlementPublicKeyPem = v.Replace("\\n", "\n");
@@ -181,10 +213,33 @@ public class AccountReleaseConfig {
                 } catch (Exception) { }
             }
         }
+
+        string up = Environment.GetEnvironmentVariable("ZAN_UPDATE_PUBKEY_PEM");
+        if (up != null && up.Trim() != "") {
+            this.updatePublicKeyPem = up.Replace("\\n", "\n");
+        } else {
+            string upf = Environment.GetEnvironmentVariable("ZAN_UPDATE_PUBLIC_KEY_FILE");
+            if (upf != null && upf.Trim() != "" && File.Exists(upf.Trim())) {
+                try {
+                    string rawUp = File.ReadAllText(upf.Trim());
+                    if (rawUp != null && rawUp.Trim() != "") {
+                        this.updatePublicKeyPem = rawUp;
+                    }
+                } catch (Exception) { }
+            }
+        }
     }
 
     public bool IsServerLocked() {
         return this.accountServerUrl != "" && !this.allowCustomServer;
+    }
+
+    public bool IsCollabServerLocked() {
+        return this.collabServerUrl != "" && !this.allowCustomServer;
+    }
+
+    public bool IsUpdateServerLocked() {
+        return this.updateServerUrl != "" && !this.allowCustomServer;
     }
 
     public string ResolveBrandName(string fallback) {
@@ -197,6 +252,11 @@ public class AccountReleaseConfig {
         return (fallback != null && fallback.Trim() != "") ? fallback.Trim() : "Zan";
     }
 
+    public string ResolveVendorName(string fallback) {
+        if (this.vendorName != null && this.vendorName.Trim() != "") { return this.vendorName.Trim(); }
+        return (fallback != null && fallback.Trim() != "") ? fallback.Trim() : "Zan Software";
+    }
+
     public string ResolveAccountServerUrl(string fallback) {
         if (this.IsServerLocked()) { return this.accountServerUrl.Trim(); }
         if (fallback != null && fallback.Trim() != "") { return fallback.Trim(); }
@@ -205,8 +265,30 @@ public class AccountReleaseConfig {
     }
 
     public string ResolveCollabServerUrl(string fallback) {
+        if (this.IsCollabServerLocked()) { return this.collabServerUrl.Trim(); }
         if (this.collabServerUrl != null && this.collabServerUrl.Trim() != "") { return this.collabServerUrl.Trim(); }
         return fallback == null ? "" : fallback.Trim();
+    }
+
+    public string ResolveUpdateServerUrl(string fallback) {
+        if (this.IsUpdateServerLocked()) { return this.updateServerUrl.Trim(); }
+        if (this.updateServerUrl != null && this.updateServerUrl.Trim() != "") { return this.updateServerUrl.Trim(); }
+        return fallback == null ? "" : fallback.Trim();
+    }
+
+    public string ResolveReleaseChannel(string fallback) {
+        if (this.releaseChannel != null && this.releaseChannel.Trim() != "") { return this.releaseChannel.Trim().ToLower(); }
+        return (fallback != null && fallback.Trim() != "") ? fallback.Trim().ToLower() : "stable";
+    }
+
+    public string ResolveUpdatePublicKeyPem() {
+        if (this.updatePublicKeyPem != null && this.updatePublicKeyPem.Trim() != "") {
+            return this.updatePublicKeyPem.Trim();
+        }
+        if (this.entitlementPublicKeyPem != null && this.entitlementPublicKeyPem.Trim() != "") {
+            return this.entitlementPublicKeyPem.Trim();
+        }
+        return "";
     }
 
     public RsaKey LoadEntitlementPublicKey() {

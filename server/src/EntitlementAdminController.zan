@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Zan.Data.Orm;
 using Zan.Json;
 using Zan.Mvc;
@@ -8,10 +9,20 @@ using Zan.Web;
 
 namespace Zan.Account.Server;
 
-// 私有化部署管理员授权接口：供企业管理员通过 API 实时发放或调整用户商业权益。
+// 私有化部署管理员授权接口：支持权益发放、权益吊销与激活码签发。
 [Custom(Authorization = CustomAuthorization.Login)]
 [Description("商业权益管理")]
 public class EntitlementAdminController : ApiController {
+    private async bool RequireSuperAdminAsync(IZanSql orm) {
+        int callerId = Filter.ToInt(this.uid, 0);
+        SysUser caller = await orm.Select<SysUser>().WherePk(callerId).FirstAsync();
+        if (caller == null || caller.isSuper != 1) {
+            this.Fail(403, "4003", "仅超级管理员可执行商业授权管理操作");
+            return false;
+        }
+        return true;
+    }
+
     [HttpPost]
     [Route("/api/admin/entitlements/grant")]
     [Description("发放或更新用户商业权益")]
@@ -20,13 +31,8 @@ public class EntitlementAdminController : ApiController {
             this.Fail(503, "5003", "database unavailable");
             return;
         }
-        int callerId = Filter.ToInt(this.uid, 0);
         IZanSql orm = ZanSql.FromConnection(this.Held());
-        SysUser caller = await orm.Select<SysUser>().WherePk(callerId).FirstAsync();
-        if (caller == null || caller.isSuper != 1) {
-            this.Fail(403, "4003", "仅超级管理员可修改商业权益");
-            return;
-        }
+        if (!await this.RequireSuperAdminAsync(orm)) { return; }
 
         string targetUsername = this.InAny("username").Trim();
         int targetUserId = Filter.ToInt(this.InAny("userId").Trim(), 0);
@@ -59,8 +65,109 @@ public class EntitlementAdminController : ApiController {
         w.WriteProperty("userId", targetUserId);
         w.WriteProperty("productId", productId);
         w.WriteProperty("edition", edition);
+        w.WriteProperty("status", "active");
         w.WriteProperty("seats", seats);
         w.WriteProperty("expiresUnix", expiresUnix);
+        w.WriteEndObject();
+        this.Ok(w.ToString());
+    }
+
+    [HttpPost]
+    [Route("/api/admin/entitlements/revoke")]
+    [Description("吊销或降级用户商业权益")]
+    public async void Revoke() {
+        if (!this.DbReady()) {
+            this.Fail(503, "5003", "database unavailable");
+            return;
+        }
+        IZanSql orm = ZanSql.FromConnection(this.Held());
+        if (!await this.RequireSuperAdminAsync(orm)) { return; }
+
+        string targetUsername = this.InAny("username").Trim();
+        int targetUserId = Filter.ToInt(this.InAny("userId").Trim(), 0);
+        if (targetUserId <= 0 && targetUsername != "") {
+            SysUser u = await orm.Select<SysUser>().Where(a => a.username == targetUsername).FirstAsync();
+            if (u != null) { targetUserId = u.id; }
+        }
+        if (targetUserId <= 0) {
+            this.Fail(404, "4004", "目标用户不存在");
+            return;
+        }
+
+        string productId = this.InAny("productId").Trim().ToLower();
+        if (productId == "") { productId = "zan_suite"; }
+
+        bool ok = await AccountEntitlementService.UpsertEntitlementAsync(
+            this.Held(), targetUserId, productId, "community", "revoked", 1, 0L);
+        if (!ok) {
+            this.Fail(500, "5001", "吊销商业权益失败");
+            return;
+        }
+        int _cleared = await orm.Delete<AccountDeviceSeatRecord>()
+            .Where(s => s.userId == targetUserId && s.productId == productId)
+            .ExecuteAffrowsAsync();
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("userId", targetUserId);
+        w.WriteProperty("productId", productId);
+        w.WriteProperty("edition", "community");
+        w.WriteProperty("status", "revoked");
+        w.WriteEndObject();
+        this.Ok(w.ToString());
+    }
+
+    [HttpPost]
+    [Route("/api/admin/codes/issue")]
+    [Description("签发商业授权激活码")]
+    public async void IssueCode() {
+        if (!this.DbReady()) {
+            this.Fail(503, "5003", "database unavailable");
+            return;
+        }
+        IZanSql orm = ZanSql.FromConnection(this.Held());
+        if (!await this.RequireSuperAdminAsync(orm)) { return; }
+
+        string productId = this.InAny("productId").Trim().ToLower();
+        if (productId == "") { productId = "zan_suite"; }
+        string edition = this.InAny("edition").Trim().ToLower();
+        if (edition == "") { edition = "pro"; }
+        int seats = Filter.ToInt(this.InAny("seats").Trim(), 3);
+        if (seats <= 0) { seats = 1; }
+        int durationDays = Filter.ToInt(this.InAny("durationDays").Trim(), 365);
+        if (durationDays <= 0) { durationDays = 365; }
+        int maxUses = Filter.ToInt(this.InAny("maxUses").Trim(), 1);
+        if (maxUses <= 0) { maxUses = 1; }
+        string customCode = this.InAny("code").Trim().ToUpper();
+        string code = customCode != "" ? customCode : AccountEntitlementService.GenerateActivationCode();
+        long now = WebApp.NowSeconds();
+
+        AccountActivationCodeRecord rec = new AccountActivationCodeRecord();
+        rec.code = code;
+        rec.productId = productId;
+        rec.edition = edition;
+        rec.seats = seats;
+        rec.durationDays = durationDays;
+        rec.maxUses = maxUses;
+        rec.usedCount = 0;
+        rec.status = "active";
+        rec.expiresUnix = 0L;
+        rec.createdAt = now;
+        rec.updatedAt = now;
+        int insId = await orm.Insert<AccountActivationCodeRecord>(rec).ExecuteIdentityAsync();
+        if (insId <= 0) {
+            this.Fail(500, "5002", "创建激活码失败（可能重复）");
+            return;
+        }
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("code", code);
+        w.WriteProperty("productId", productId);
+        w.WriteProperty("edition", edition);
+        w.WriteProperty("seats", seats);
+        w.WriteProperty("durationDays", durationDays);
+        w.WriteProperty("maxUses", maxUses);
         w.WriteEndObject();
         this.Ok(w.ToString());
     }
