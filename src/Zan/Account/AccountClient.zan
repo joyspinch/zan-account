@@ -67,24 +67,24 @@ public class AccountClient {
     static string FormEncode(string raw) {
         if (raw == null || raw == "") { return ""; }
         string hex = "0123456789ABCDEF";
-        string outStr = "";
+        StringBuilder sb = new StringBuilder(raw.Length + 8);
         for (int i = 0; i < raw.Length; i = i + 1) {
-            int c = (int)raw[i];
+            int c = raw[i] & 255;
             bool safe = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
                 || c == 45 || c == 95 || c == 46 || c == 126;
             if (safe) {
-                outStr = outStr + raw.Substring(i, 1);
+                sb.Append(raw, i, 1);
             } else if (c == 32) {
-                outStr = outStr + "+";
+                sb.Append("+");
             } else if (c < 128) {
-                int hi = (c / 16) % 16;
-                int lo = c % 16;
-                outStr = outStr + "%" + hex.Substring(hi, 1) + hex.Substring(lo, 1);
+                sb.Append("%");
+                sb.Append(hex, (c >> 4) & 15, 1);
+                sb.Append(hex, c & 15, 1);
             } else {
-                outStr = outStr + raw.Substring(i, 1);
+                sb.Append(raw, i, 1);
             }
         }
-        return outStr;
+        return sb.ToString();
     }
 
     void AttachSessionHeaders(HttpClient cli, AccountSession session) {
