@@ -7,6 +7,7 @@ license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Net"]
 
 [dependencies]
+Zan.AppUpdate = "^1.0.0"
 Zan.IO = { version = "^1.0.0", source = "github:joyspinch/zan-io#main" }
 Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
 Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
