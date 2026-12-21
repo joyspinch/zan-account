@@ -20,17 +20,15 @@ public static class AccountJwtBridge {
             : ((session.username != null && session.username != "") ? session.username : uid);
 
         JsonValue payload = JsonValue.NewObject();
-        payload.PutStr("iss", AccountJwtBridge.DefaultIssuer);
-        payload.PutStr("sub", uid == null ? "" : uid);
-        payload.PutStr("name", display == null ? "" : display);
-        if (pid != "") {
-            payload.PutStr("aud", pid);
-        }
-        payload.PutInt("tenantId", (long)session.tenantId);
-        payload.PutStr("edition", ent.edition == null ? "community" : ent.edition);
-        payload.PutBool("collabAllowed", ent.AllowsFeature("collab"));
-        payload.PutInt("iat", nowUnix);
-        payload.PutInt("exp", nowUnix + ttl);
+        payload["iss"] = AccountJwtBridge.DefaultIssuer;
+        payload["sub"] = uid == null ? "" : uid;
+        payload["name"] = display == null ? "" : display;
+        if (pid != "") { payload["aud"] = pid; }
+        payload["tenantId"] = (long)session.tenantId;
+        payload["edition"] = ent.edition == null ? "community" : ent.edition;
+        payload["collabAllowed"] = ent.AllowsFeature("collab");
+        payload["iat"] = nowUnix;
+        payload["exp"] = nowUnix + ttl;
         return payload.ToJson();
     }
 
