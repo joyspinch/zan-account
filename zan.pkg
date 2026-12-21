@@ -3,7 +3,7 @@ namespace_root = "Zan.Account"
 version = "1.0.0"
 description = "Unified account authentication, MVC cookie/bearer compatibility, cross-app portable/shared session store, product entitlements, and collaboration JWT bridge for the Zan software suite"
 author = "Zan Team"
-license = "MIT"
+license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Net"]
 
 [dependencies]
