@@ -4,10 +4,9 @@ version = "1.0.0"
 description = "Unified account authentication, MVC cookie/bearer compatibility, cross-app portable/shared session store, product entitlements, and collaboration JWT bridge for the Zan software suite"
 author = "Zan Team"
 license = "LicenseRef-Zan-MIT-Custom"
-capabilities = ["File", "Net"]
+capabilities = ["File", "Net", "Native"]
 
 [dependencies]
-Zan.AppUpdate = "^1.0.0"
 Zan.IO = { version = "^1.0.0", source = "github:joyspinch/zan-io#main" }
 Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
 Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
