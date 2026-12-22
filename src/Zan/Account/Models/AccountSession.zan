@@ -118,9 +118,9 @@ public class AccountSession {
     //   - 当提供公钥或 requireSigned=true 时，必须通过 RS256 验签、无时间回拨且未超过 offlineUntil 宽限期，
     //     否则一律安全降级为 community，绝不轻信未签名的本地明文权益字段。
     public AccountEntitlement EffectiveEntitlementVerified(string productId, long nowUnix,
-        RsaKey publicKey, bool requireSigned) {
+        RsaKey? publicKey, bool requireSigned) {
         string pid = productId == null ? "" : productId.Trim().ToLower();
-        RsaKey pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
+        RsaKey? pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
         if (requireSigned || pub != null) {
             if (pub == null) {
                 return AccountEntitlement.CommunityDefault(pid);
@@ -140,17 +140,17 @@ public class AccountSession {
     // 自动比较单品授权与 zan_suite 全家桶授权，取有效档位更高者；无授权时回退为 community。
     public AccountEntitlement EffectiveEntitlement(string productId, long nowUnix) {
         string pid = productId == null ? "" : productId.Trim().ToLower();
-        AccountEntitlement appEnt = null;
-        AccountEntitlement suiteEnt = null;
+        AccountEntitlement? appEnt = null;
+        AccountEntitlement? suiteEnt = null;
         if (pid != "" && this.entitlements != null && this.entitlements.ContainsKey(pid)) {
-            AccountEntitlement raw = null;
-            if (this.entitlements.TryGetValue(pid, out raw) && raw != null) {
+            AccountEntitlement raw = this.entitlements[pid];
+            if (raw != null) {
                 appEnt = raw.EvaluateAt(nowUnix);
             }
         }
         if (this.entitlements != null && this.entitlements.ContainsKey(AccountSession.SuiteProductId)) {
-            AccountEntitlement rawSuite = null;
-            if (this.entitlements.TryGetValue(AccountSession.SuiteProductId, out rawSuite) && rawSuite != null) {
+            AccountEntitlement rawSuite = this.entitlements[AccountSession.SuiteProductId];
+            if (rawSuite != null) {
                 suiteEnt = rawSuite.EvaluateAt(nowUnix);
             }
         }
@@ -165,12 +165,12 @@ public class AccountSession {
             copy.productId = pid != "" ? pid : AccountSession.SuiteProductId;
             return copy;
         }
-        if (suiteEnt.EditionRank() > appEnt.EditionRank()) {
+        if (suiteEnt != null && appEnt != null && suiteEnt.EditionRank() > appEnt.EditionRank()) {
             AccountEntitlement copy2 = suiteEnt.EvaluateAt(nowUnix);
             copy2.productId = pid != "" ? pid : AccountSession.SuiteProductId;
             return copy2;
         }
-        return appEnt;
+        return appEnt != null ? appEnt : AccountEntitlement.CommunityDefault(pid);
     }
 
     // 诊断与日志安全摘要：绝不输出 accessToken / refreshToken / collabJwt / entitlementToken。
@@ -212,9 +212,9 @@ public class AccountSession {
             List<string> keys = this.entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                AccountEntitlement v = null;
-                if (this.entitlements.TryGetValue(k, out v) && v != null) {
-                    entMap.Put(k, v.ToJsonValue());
+                if (this.entitlements.ContainsKey(k)) {
+                    AccountEntitlement v = this.entitlements[k];
+                    if (v != null) { entMap.Put(k, v.ToJsonValue()); }
                 }
             }
         }
@@ -222,9 +222,9 @@ public class AccountSession {
         return root.ToJson();
     }
 
-    public static AccountSession FromJson(string raw) {
+    public static AccountSession? FromJson(string? raw) {
         if (raw == null || raw.Trim() == "") { return null; }
-        JsonValue root = null;
+        JsonValue? root = null;
         try {
             root = JsonValue.Parse(raw);
         } catch (Exception) {

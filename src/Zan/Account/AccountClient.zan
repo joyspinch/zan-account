@@ -37,7 +37,7 @@ public class AccountClient {
         this.timeoutMs = 10000;
     }
 
-    HttpClient OpenClient(out string basePath, out string err) {
+    HttpClient? OpenClient(out string basePath, out string err) {
         basePath = "";
         err = "";
         if (!AccountEndpointPolicy.IsAllowedAuthUrl(this.serverUrl, out err)) {
@@ -106,7 +106,7 @@ public class AccountClient {
         }
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
         }
@@ -141,7 +141,7 @@ public class AccountClient {
         }
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
         }
@@ -175,7 +175,7 @@ public class AccountClient {
         }
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountEntitlementVerifyResult.Deny(pid, fk, "community", openErr, false, 0);
         }
@@ -215,7 +215,7 @@ public class AccountClient {
             : this.appId;
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountRedeemResult.Failure(0, openErr);
         }
@@ -243,7 +243,7 @@ public class AccountClient {
         }
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
         }
@@ -272,7 +272,7 @@ public class AccountClient {
         }
         string basePath = "";
         string openErr = "";
-        HttpClient cli = this.OpenClient(out basePath, out openErr);
+        HttpClient? cli = this.OpenClient(out basePath, out openErr);
         if (cli == null) {
             return AccountLoginResult.Failure(0, "invalid_endpoint", openErr, false, false);
         }

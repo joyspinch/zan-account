@@ -53,21 +53,21 @@ public static class AccountEntitlementToken {
     }
 
     // 加载客户端信任的权益验签公钥：优先使用编译期内嵌/私有化发布配置，未锁定时回退环境变量。
-    public static RsaKey LoadConfiguredPublicKey() {
+    public static RsaKey? LoadConfiguredPublicKey() {
         AccountReleaseConfig cfg = AccountReleaseConfig.Current();
         if (cfg != null) {
-            RsaKey fromCfg = cfg.LoadEntitlementPublicKey();
+            RsaKey? fromCfg = cfg.LoadEntitlementPublicKey();
             if (fromCfg != null) { return fromCfg; }
             if (cfg.fromEmbedded && !cfg.allowExternalOverride) {
                 return null;
             }
         }
-        string pem = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_PEM");
+        string? pem = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_PEM");
         if (pem != null && pem.Trim() != "") {
-            RsaKey k = RsaKey.FromPublicPem(pem.Replace("\\n", "\n"));
+            RsaKey? k = RsaKey.FromPublicPem(pem.Replace("\\n", "\n"));
             if (k != null) { return k; }
         }
-        string pemFile = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_FILE");
+        string? pemFile = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_ENTITLEMENT_PUBKEY_FILE");
         if (pemFile != null && pemFile.Trim() != "" && File.Exists(pemFile.Trim())) {
             try {
                 string raw = File.ReadAllText(pemFile.Trim());
@@ -106,9 +106,9 @@ public static class AccountEntitlementToken {
             List<string> keys = session.entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                AccountEntitlement v = null;
-                if (session.entitlements.TryGetValue(k, out v) && v != null) {
-                    entObj.Put(k, v.ToJsonValue());
+                if (session.entitlements.ContainsKey(k)) {
+                    AccountEntitlement v = session.entitlements[k];
+                    if (v != null) { entObj.Put(k, v.ToJsonValue()); }
                 }
             }
         }
@@ -117,8 +117,8 @@ public static class AccountEntitlementToken {
     }
 
     // 客户端严格校验 RS256 权益令牌：校验算法/签名/iss/aud/exp/sub/deviceId 并提取签名覆盖的权益映射。
-    public static AccountEntitlementClaims VerifyRs256(string token, RsaKey publicKey,
-        string expectedUserId, string expectedDeviceId, long nowUnix) {
+    public static AccountEntitlementClaims VerifyRs256(string? token, RsaKey? publicKey,
+        string? expectedUserId, string? expectedDeviceId, long nowUnix) {
         if (token == null || token.Trim() == "") {
             return AccountEntitlementClaims.Failure("缺少签名权益令牌");
         }
@@ -135,7 +135,7 @@ public static class AccountEntitlementToken {
             return AccountEntitlementClaims.Failure("权益令牌验签失败: " + reason);
         }
 
-        JsonValue root = null;
+        JsonValue? root = null;
         try {
             root = JsonValue.Parse(parsed.payloadJson);
         } catch (Exception) {

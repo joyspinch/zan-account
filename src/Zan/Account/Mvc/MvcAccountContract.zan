@@ -69,9 +69,9 @@ public static class MvcAccountContract {
             List<string> keys = entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                AccountEntitlement v = null;
-                if (entitlements.TryGetValue(k, out v) && v != null) {
-                    entObj.Put(k, v.ToJsonValue());
+                if (entitlements.ContainsKey(k)) {
+                    AccountEntitlement v = entitlements[k];
+                    if (v != null) { entObj.Put(k, v.ToJsonValue()); }
                 }
             }
             data.Put("entitlements", entObj);
@@ -82,7 +82,7 @@ public static class MvcAccountContract {
     // 兼容解析 Zan.Mvc 响应信封（{"code":"0000","msg":"ok","data":{...}}）与扁平 JSON 响应。
     public static AccountLoginResult ParseLoginResponse(int httpStatus, string responseBody, string serverUrl,
         string appId, string deviceId, string fallbackUser, string cookieName) {
-        JsonValue root = null;
+        JsonValue? root = null;
         if (responseBody != null && responseBody.Trim() != "") {
             try {
                 root = JsonValue.Parse(responseBody);
@@ -92,7 +92,7 @@ public static class MvcAccountContract {
         }
         string code = "";
         string msg = "";
-        JsonValue data = root;
+        JsonValue? data = root;
         if (root != null && root.IsObject()) {
             code = root.Str("code", "").Trim();
             msg = root.Str("msg", "").Trim();
@@ -168,14 +168,14 @@ public static class MvcAccountContract {
     }
 
     // 合并 GET /api/auth/me 返回的 uid / tenantId / activeTenantId / entitlementToken / entitlements 到现有会话。
-    public static bool MergeMeResponse(AccountSession session, int httpStatus, string responseBody, out string err) {
+    public static bool MergeMeResponse(AccountSession? session, int httpStatus, string responseBody, out string err) {
         err = "";
         if (session == null) { err = "会话为空"; return false; }
         if (httpStatus < 200 || httpStatus >= 300) {
             err = "获取用户信息失败（HTTP " + httpStatus.ToString() + "）";
             return false;
         }
-        JsonValue root = null;
+        JsonValue? root = null;
         try {
             root = JsonValue.Parse(responseBody);
         } catch (Exception) {
@@ -231,8 +231,8 @@ public static class MvcAccountContract {
 
     // 解析 POST /api/auth/entitlements/verify 服务端商业权益校验响应，并自动刷新会话中的签名令牌与水位线。
     public static AccountEntitlementVerifyResult ParseVerifyEntitlementResponse(
-        int httpStatus, string responseBody, string productId, string featureKey, AccountSession session) {
-        JsonValue root = null;
+        int httpStatus, string responseBody, string productId, string featureKey, AccountSession? session) {
+        JsonValue? root = null;
         if (responseBody != null && responseBody.Trim() != "") {
             try {
                 root = JsonValue.Parse(responseBody);
@@ -242,7 +242,7 @@ public static class MvcAccountContract {
         }
         string code = "";
         string msg = "";
-        JsonValue data = root;
+        JsonValue? data = root;
         if (root != null && root.IsObject()) {
             code = root.Str("code", "").Trim();
             msg = root.Str("msg", "").Trim();
@@ -302,8 +302,8 @@ public static class MvcAccountContract {
     }
 
     // 解析 POST /api/auth/entitlements/redeem 激活码兑换响应，并同步更新会话内的权益表、RS256 令牌与协同 JWT。
-    public static AccountRedeemResult ParseRedeemResponse(int httpStatus, string responseBody, AccountSession session) {
-        JsonValue root = null;
+    public static AccountRedeemResult ParseRedeemResponse(int httpStatus, string responseBody, AccountSession? session) {
+        JsonValue? root = null;
         if (responseBody != null && responseBody.Trim() != "") {
             try {
                 root = JsonValue.Parse(responseBody);
@@ -313,7 +313,7 @@ public static class MvcAccountContract {
         }
         string code = "";
         string msg = "";
-        JsonValue data = root;
+        JsonValue? data = root;
         if (root != null && root.IsObject()) {
             code = root.Str("code", "").Trim();
             msg = root.Str("msg", "").Trim();

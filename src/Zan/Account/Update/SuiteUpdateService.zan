@@ -26,7 +26,7 @@ public class SuiteUpdateCheckResult {
     public string manifestSource;
     public string signerInfo;
     public string errorMessage;
-    public UpdateManifest manifest;
+    public UpdateManifest? manifest;
 
     public SuiteUpdateCheckResult() {
         this.ok = false;
@@ -241,9 +241,8 @@ public static class SuiteUpdateService {
                 reqPath = reqPath.EndsWith("/") ? (reqPath + "manifest.json") : (reqPath + "/manifest.json");
             }
             res.manifestSource = (useTls ? "https://" : "http://") + host + ":" + Convert.ToString(port) + reqPath;
-            HttpClient cli = null;
+            HttpClient cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
             try {
-                cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
                 cli.SetTimeout(12000);
                 HttpResponse resp = await cli.SendAsync("GET", reqPath, "");
                 if (resp != null && resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -259,7 +258,7 @@ public static class SuiteUpdateService {
                 res.errorMessage = "无法连接更新服务器: " + ex.Message;
                 return res;
             } finally {
-                if (cli != null) { try { cli.Close(); } catch (Exception) { } }
+                try { cli.Close(); } catch (Exception) { }
             }
         } else {
             string localPath = SuiteUpdateService.StripFileUri(feed).Replace("\\", "/");
@@ -279,7 +278,7 @@ public static class SuiteUpdateService {
             }
         }
 
-        UpdateManifest m = UpdateManifest.Parse(rawManifest);
+        UpdateManifest? m = UpdateManifest.Parse(rawManifest);
         if (m == null || !AppUpdater.ValidManifest(m)) {
             res.errorMessage = "更新清单格式无效或缺少 SHA-256 完整性校验信息";
             return res;
@@ -391,9 +390,8 @@ public static class SuiteUpdateService {
             SuiteUpdateService.downloadSeq = SuiteUpdateService.downloadSeq + 1;
             string partPath = pendZip + ".part" + Convert.ToString(SuiteUpdateService.downloadSeq);
             if (File.Exists(partPath)) { try { File.Delete(partPath); } catch (Exception) { } }
-            HttpClient cli = null;
+            HttpClient cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
             try {
-                cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
                 cli.SetTimeout(60000);
                 int n = await cli.DownloadRangeToFileAsync(reqPath, partPath, "");
                 if (n <= 0) {
@@ -410,7 +408,7 @@ public static class SuiteUpdateService {
                 outRes.message = "下载更新包异常: " + ex.Message;
                 return outRes;
             } finally {
-                if (cli != null) { try { cli.Close(); } catch (Exception) { } }
+                try { cli.Close(); } catch (Exception) { }
             }
         } else {
             string localZip = SuiteUpdateService.StripFileUri(resolvedPkg).Replace("\\", "/");
@@ -618,7 +616,7 @@ public static class SuiteUpdateService {
         bool hasSigner = SuiteUpdateService.ConfigureTrustedSigner(exeDir, out signerDesc);
 
         long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-        AccountSession sess = AccountSessionStore.Load(userDataDir);
+        AccountSession? sess = AccountSessionStore.Load(userDataDir);
         string accountLine = "未登录（社区离线模式）";
         if (sess != null && sess.IsAuthenticated()) {
             AccountEntitlement ent = sess.EffectiveEntitlementVerified(productId, nowUnix, null, false);
@@ -628,7 +626,7 @@ public static class SuiteUpdateService {
         string integrityLine = "未部署 manifest.json（开发/单文件运行态）";
         string localManifest = exeDir + "/manifest.json";
         if (File.Exists(localManifest)) {
-            UpdateManifest m = UpdateManifest.LoadFromFile(localManifest);
+            UpdateManifest? m = UpdateManifest.LoadFromFile(localManifest);
             if (m != null && hasSigner) {
                 IntegrityReport rep = TamperDetector.Check(exeDir, m, null);
                 integrityLine = rep.isClean

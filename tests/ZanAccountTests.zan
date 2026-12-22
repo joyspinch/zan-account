@@ -5,6 +5,7 @@ using Zan.Account;
 using Zan.Account.Mvc;
 using Zan.Account.Update;
 using Zan.AppUpdate;
+using Zan.Keychain;
 using Zan.Security.Cryptography;
 
 class ZanAccountTests {
@@ -101,9 +102,10 @@ class ZanAccountTests {
 
     static void TestSignedEntitlementAndAntiRollback() {
         long now = 1766000000L;
-        RsaKey priv = RsaKey.FromPrivatePem(ZanAccountTests.TestRsaPrivatePem());
-        RsaKey pub = RsaKey.FromPublicPem(ZanAccountTests.TestRsaPublicPem());
+        RsaKey? priv = RsaKey.FromPrivatePem(ZanAccountTests.TestRsaPrivatePem());
+        RsaKey? pub = RsaKey.FromPublicPem(ZanAccountTests.TestRsaPublicPem());
         AssertTrue(priv != null && pub != null, "load test RSA keypair");
+        if (priv == null || pub == null) { return; }
 
         AccountSession sess = new AccountSession();
         sess.userId = "u_pro_1";
@@ -149,6 +151,9 @@ class ZanAccountTests {
     static void TestEncryptedSessionStoreAndTamperRejection() {
         string tmpRoot = Path.Combine("/tmp", "zan_account_test_" + DateTime.GetCurrentUnixMilliseconds().ToString());
         string localDir = Path.Combine(tmpRoot, "portable_data");
+        string vaultDir = Path.Combine(tmpRoot, "kc_vault");
+        Keychain testKc = Keychain.CreateVaultOnly(vaultDir);
+        AccountSessionStore.UseKeychain(testKc);
         try {
             AccountSession sess = new AccountSession();
             sess.serverUrl = "https" + "://auth.zan.local";
@@ -171,35 +176,50 @@ class ZanAccountTests {
             string err = "";
             bool saved = AccountSessionStore.Save(sess, localDir, false, out err);
             AssertTrue(saved && err == "", "save encrypted portable session");
+            AssertTrue(testKc.Has(AccountSessionStore.KeychainService, AccountSessionStore.KeychainAccount), "256-bit master key stored in Zan.Keychain");
 
             string pFile = AccountSessionStore.ResolvePortablePath(localDir);
             string rawOnDisk = File.ReadAllText(pFile);
-            AssertTrue(rawOnDisk.StartsWith(AccountSessionStore.EnvelopePrefix), "session file uses AES-256-GCM ZANACC1 envelope");
+            AssertTrue(rawOnDisk.StartsWith(AccountSessionStore.EnvelopePrefix), "session file uses Keychain-backed AES-256-GCM ZANACC2 envelope");
             AssertTrue(rawOnDisk.IndexOf("tok_abc_123456") < 0 && rawOnDisk.IndexOf("jwt_xyz_987654") < 0 && rawOnDisk.IndexOf("\"pro\"") < 0, "session file contains no plaintext secrets or edition");
 
-            AccountSession loaded = AccountSessionStore.Load(localDir);
+            AccountSession? loaded = AccountSessionStore.Load(localDir);
             AssertTrue(loaded != null && loaded.userId == "u_42" && loaded.tenantId == 7
                 && loaded.ResolveCollabBearer() == "jwt_xyz_987654"
                 && loaded.entitlementToken == "hdr.pay.sig_entitlement"
                 && loaded.lastVerifiedUnix == 1766001234L
                 && loaded.offlineUntilUnix == 1766260434L, "decrypt and load portable session round-trip");
 
-            string trimmed = rawOnDisk.Trim();
+            // 切换为没有主密钥的新 Keychain：拷贝到异机的 ZANACC2 文件必须无法解密
+            AccountSessionStore.UseKeychain(Keychain.CreateInMemory());
+            AssertTrue(AccountSessionStore.DecryptEnvelope(rawOnDisk.Trim(), "") == null, "ZANACC2 envelope fails closed without Keychain master key");
+            AccountSessionStore.UseKeychain(testKc);
+
+            // 旧版 ZANACC1（显式便携密钥派生）无缝读取并在普通模式下自动升级为 ZANACC2
+            string legacyV1 = AccountSessionStore.EncryptEnvelope(sess.ToJson(), "zan.suite.session.kdf.2026");
+            AssertTrue(legacyV1.StartsWith(AccountSessionStore.LegacyEnvelopePrefix), "explicit customKey produces ZANACC1 envelope");
+            File.WriteAllText(pFile, legacyV1 + "\n");
+            AccountSession? migLoaded = AccountSessionStore.Load(localDir);
+            AssertTrue(migLoaded != null && migLoaded.userId == "u_42", "legacy ZANACC1 envelope loads cleanly");
+            string upgradedDisk = File.ReadAllText(pFile);
+            AssertTrue(upgradedDisk.StartsWith(AccountSessionStore.EnvelopePrefix), "legacy ZANACC1 auto-upgraded on disk to ZANACC2");
+
+            string trimmed = upgradedDisk.Trim();
             int mid = trimmed.Length - 4;
             string flippedChar = trimmed.Substring(mid, 1) == "A" ? "B" : "A";
             string corrupted = trimmed.Substring(0, mid) + flippedChar + trimmed.Substring(mid + 1) + "\n";
             File.WriteAllText(pFile, corrupted);
             AssertTrue(AccountSessionStore.DecryptEnvelope(corrupted.Trim(), "") == null, "AES-GCM envelope rejects tampered ciphertext");
-            AccountSession rejected = AccountSessionStore.Load(localDir);
+            AccountSession? rejected = AccountSessionStore.Load(localDir);
             AssertTrue(rejected == null || rejected.userId != "u_42", "tampered AES-GCM portable session file rejected");
 
             AccountSessionStore.Clear(localDir, false);
-            AccountSession cleared = AccountSessionStore.Load(localDir);
+            AccountSession? cleared = AccountSessionStore.Load(localDir);
             AssertTrue(cleared == null || cleared.userId != "u_42", "clear portable session");
         } finally {
+            AccountSessionStore.UseKeychain(null);
             try {
-                string pFile2 = AccountSessionStore.ResolvePortablePath(localDir);
-                if (File.Exists(pFile2)) { File.Delete(pFile2); }
+                if (Directory.Exists(tmpRoot)) { Directory.DeleteRecursive(tmpRoot); }
             } catch (Exception) { }
         }
     }
@@ -259,9 +279,10 @@ class ZanAccountTests {
         string srvUrl = "https" + "://www.zan.local";
         string mvcOkJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"token\":\"mvc_aes_gcm_tok\",\"uid\":\"101\",\"tenantId\":2,\"collabJwt\":\"hdr.pay.sig\",\"entitlementToken\":\"rs256.tok.1\",\"serverUnix\":1766005000,\"offlineUntil\":1766264200}}";
         AccountLoginResult r1 = MvcAccountContract.ParseLoginResponse(200, mvcOkJson, srvUrl, "zan_office", "dev1", "alice", "zan_sid");
-        AssertTrue(r1.ok && r1.session != null && r1.session.accessToken == "mvc_aes_gcm_tok"
-            && r1.session.entitlementToken == "rs256.tok.1"
-            && r1.session.offlineUntilUnix == 1766264200L, "parse Zan.Mvc login envelope with entitlementToken");
+        AccountSession? s1 = r1.session;
+        AssertTrue(r1.ok && s1 != null && s1.accessToken == "mvc_aes_gcm_tok"
+            && s1.entitlementToken == "rs256.tok.1"
+            && s1.offlineUntilUnix == 1766264200L, "parse Zan.Mvc login envelope with entitlementToken");
 
         string mvcMfaJson = "{\"code\":\"1004\",\"msg\":\"mfa_required: 请输入动态验证码\"}";
         AccountLoginResult r2 = MvcAccountContract.ParseLoginResponse(401, mvcMfaJson, srvUrl, "zan_office", "dev1", "alice", "zan_sid");
@@ -269,17 +290,17 @@ class ZanAccountTests {
 
         string meJson = "{\"code\":\"0000\",\"data\":{\"uid\":\"101\",\"tenantId\":2,\"activeTenantId\":5,\"entitlements\":{\"zan_mind\":{\"edition\":\"enterprise\",\"seats\":10}}}}";
         string mergeErr = "";
-        bool merged = MvcAccountContract.MergeMeResponse(r1.session, 200, meJson, out mergeErr);
-        AssertTrue(merged && r1.session.activeTenantId == 5 && r1.session.EffectiveEntitlement("zan_mind", 1766000000L).edition == "enterprise", "merge Zan.Mvc /api/auth/me response");
+        bool merged = MvcAccountContract.MergeMeResponse(s1, 200, meJson, out mergeErr);
+        AssertTrue(merged && s1 != null && s1.activeTenantId == 5 && s1.EffectiveEntitlement("zan_mind", 1766000000L).edition == "enterprise", "merge Zan.Mvc /api/auth/me response");
 
         string verifyOkJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"allowed\":true,\"edition\":\"pro\",\"reason\":\"verified\",\"entitlementToken\":\"rs256.tok.2\",\"serverUnix\":1766009999,\"offlineUntil\":1766269199}}";
-        AccountEntitlementVerifyResult vr1 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyOkJson, "zan_office", "collab", r1.session);
+        AccountEntitlementVerifyResult vr1 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyOkJson, "zan_office", "collab", s1);
         AssertTrue(vr1.ok && vr1.allowed && vr1.verifiedOnline && vr1.edition == "pro"
-            && r1.session.entitlementToken == "rs256.tok.2"
-            && r1.session.lastVerifiedUnix >= 1766009999L, "parse /api/auth/entitlements/verify allow response");
+            && s1 != null && s1.entitlementToken == "rs256.tok.2"
+            && s1.lastVerifiedUnix >= 1766009999L, "parse /api/auth/entitlements/verify allow response");
 
         string verifyDenyJson = "{\"code\":\"0000\",\"msg\":\"ok\",\"data\":{\"allowed\":false,\"edition\":\"community\",\"reason\":\"需要 Pro 订阅\"}}";
-        AccountEntitlementVerifyResult vr2 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyDenyJson, "zan_cad", "ai", r1.session);
+        AccountEntitlementVerifyResult vr2 = MvcAccountContract.ParseVerifyEntitlementResponse(200, verifyDenyJson, "zan_cad", "ai", s1);
         AssertTrue(vr2.ok && !vr2.allowed && vr2.reason == "需要 Pro 订阅", "parse /api/auth/entitlements/verify deny response");
 
         AssertTrue(AccountEntitlementGuard.IsFreeCoreFeature("view") && AccountEntitlementGuard.IsFreeCoreFeature("edit") && AccountEntitlementGuard.IsFreeCoreFeature("export_pdf"), "core features free offline");
@@ -310,7 +331,7 @@ class ZanAccountTests {
         AssertTrue(cfg.IsServerLocked() && cfg.IsUpdateServerLocked(), "baked server with allowCustomServer=false locks server inputs");
 
         AccountReleaseConfig.SetOverrideForTest(cfg);
-        RsaKey pub = AccountEntitlementToken.LoadConfiguredPublicKey();
+        RsaKey? pub = AccountEntitlementToken.LoadConfiguredPublicKey();
         AssertTrue(pub != null, "LoadConfiguredPublicKey loads baked RS256 PEM from release config");
 
         AccountSession sess = new AccountSession();

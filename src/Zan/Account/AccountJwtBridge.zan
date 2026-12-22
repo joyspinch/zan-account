@@ -54,7 +54,7 @@ public static class AccountJwtBridge {
             err = (tok != null && tok.error != null && tok.error != "") ? tok.error : "invalid jwt";
             return false;
         }
-        JsonValue root = null;
+        JsonValue? root = null;
         try {
             root = JsonValue.Parse(tok.payloadJson);
         } catch (Exception) {

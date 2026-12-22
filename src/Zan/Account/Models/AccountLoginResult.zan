@@ -10,7 +10,7 @@ public class AccountLoginResult {
     public int httpStatus;
     public string errorCode;
     public string errorMessage;
-    public AccountSession session;
+    public AccountSession? session;
 
     public AccountLoginResult() {
         this.ok = false;
@@ -22,7 +22,7 @@ public class AccountLoginResult {
         this.session = null;
     }
 
-    public static AccountLoginResult Success(AccountSession session, int httpStatus) {
+    public static AccountLoginResult Success(AccountSession? session, int httpStatus) {
         AccountLoginResult r = new AccountLoginResult();
         r.ok = true;
         r.httpStatus = httpStatus;

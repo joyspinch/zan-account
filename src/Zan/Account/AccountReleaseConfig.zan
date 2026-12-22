@@ -29,8 +29,8 @@ public class AccountReleaseConfig {
     public bool allowExternalOverride;
     public bool fromEmbedded;
 
-    static AccountReleaseConfig cached;
-    static bool loaded;
+    static AccountReleaseConfig? cached = null;
+    static bool loaded = false;
 
     public AccountReleaseConfig() {
         this.brandName = "";
@@ -55,7 +55,7 @@ public class AccountReleaseConfig {
         AccountReleaseConfig.loaded = false;
     }
 
-    public static void SetOverrideForTest(AccountReleaseConfig cfg) {
+    public static void SetOverrideForTest(AccountReleaseConfig? cfg) {
         AccountReleaseConfig.cached = cfg;
         AccountReleaseConfig.loaded = (cfg != null);
     }
@@ -65,7 +65,7 @@ public class AccountReleaseConfig {
             AccountReleaseConfig.cached = AccountReleaseConfig.Load();
             AccountReleaseConfig.loaded = true;
         }
-        return AccountReleaseConfig.cached;
+        return AccountReleaseConfig.cached!;
     }
 
     public static AccountReleaseConfig Load() {
@@ -118,7 +118,7 @@ public class AccountReleaseConfig {
     }
 
     void ApplyJson(string json, bool isEmbedded) {
-        JsonValue root = null;
+        JsonValue? root = null;
         try {
             root = JsonValue.Parse(json);
         } catch (Exception) {
@@ -291,9 +291,9 @@ public class AccountReleaseConfig {
         return "";
     }
 
-    public RsaKey LoadEntitlementPublicKey() {
+    public RsaKey? LoadEntitlementPublicKey() {
         if (this.entitlementPublicKeyPem != null && this.entitlementPublicKeyPem.Trim() != "") {
-            RsaKey k = RsaKey.FromPublicPem(this.entitlementPublicKeyPem);
+            RsaKey? k = RsaKey.FromPublicPem(this.entitlementPublicKeyPem);
             if (k != null) { return k; }
         }
         return null;

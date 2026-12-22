@@ -18,8 +18,8 @@ public static class AccountEntitlementGuard {
     }
 
     public static async AccountEntitlementVerifyResult CheckCommercialFeatureAsync(
-        AccountSession session, string productId, string featureKey,
-        string localDataDir, RsaKey publicKey, bool requireOnline) {
+        AccountSession? session, string productId, string featureKey,
+        string? localDataDir, RsaKey? publicKey, bool requireOnline) {
         string pid = productId == null ? "" : productId.Trim().ToLower();
         string fk = featureKey == null ? "" : featureKey.Trim().ToLower();
         if (AccountEntitlementGuard.IsFreeCoreFeature(fk)) {
@@ -31,7 +31,7 @@ public static class AccountEntitlementGuard {
                 pid, fk, "community", "该商业功能需要登录 Zan 账户后使用", false, 401);
         }
 
-        RsaKey pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
+        RsaKey? pub = publicKey != null ? publicKey : AccountEntitlementToken.LoadConfiguredPublicKey();
         long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
 
         // 1. 若配置了认证服务地址，优先联网向服务端实时校验商业权益。
