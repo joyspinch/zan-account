@@ -106,9 +106,9 @@ public static class AccountEntitlementToken {
             List<string> keys = session.entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                if (session.entitlements.ContainsKey(k)) {
-                    AccountEntitlement v = session.entitlements[k];
-                    if (v != null) { entObj.Put(k, v.ToJsonValue()); }
+                AccountEntitlement v = null;
+                if (session.entitlements.TryGetValue(k, out v) && v != null) {
+                    entObj.Put(k, v.ToJsonValue());
                 }
             }
         }

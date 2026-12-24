@@ -142,17 +142,13 @@ public class AccountSession {
         string pid = productId == null ? "" : productId.Trim().ToLower();
         AccountEntitlement? appEnt = null;
         AccountEntitlement? suiteEnt = null;
-        if (pid != "" && this.entitlements != null && this.entitlements.ContainsKey(pid)) {
-            AccountEntitlement raw = this.entitlements[pid];
-            if (raw != null) {
-                appEnt = raw.EvaluateAt(nowUnix);
-            }
+        AccountEntitlement raw = null;
+        if (pid != "" && this.entitlements != null && this.entitlements.TryGetValue(pid, out raw) && raw != null) {
+            appEnt = raw.EvaluateAt(nowUnix);
         }
-        if (this.entitlements != null && this.entitlements.ContainsKey(AccountSession.SuiteProductId)) {
-            AccountEntitlement rawSuite = this.entitlements[AccountSession.SuiteProductId];
-            if (rawSuite != null) {
-                suiteEnt = rawSuite.EvaluateAt(nowUnix);
-            }
+        AccountEntitlement rawSuite = null;
+        if (this.entitlements != null && this.entitlements.TryGetValue(AccountSession.SuiteProductId, out rawSuite) && rawSuite != null) {
+            suiteEnt = rawSuite.EvaluateAt(nowUnix);
         }
         if (appEnt == null && suiteEnt == null) {
             return AccountEntitlement.CommunityDefault(pid);
@@ -212,9 +208,9 @@ public class AccountSession {
             List<string> keys = this.entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                if (this.entitlements.ContainsKey(k)) {
-                    AccountEntitlement v = this.entitlements[k];
-                    if (v != null) { entMap.Put(k, v.ToJsonValue()); }
+                AccountEntitlement v = null;
+                if (this.entitlements.TryGetValue(k, out v) && v != null) {
+                    entMap.Put(k, v.ToJsonValue());
                 }
             }
         }
