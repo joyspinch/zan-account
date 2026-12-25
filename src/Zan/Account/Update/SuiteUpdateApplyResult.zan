@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Zan.Account;
+using Zan.AppUpdate;
+using Zan.Json;
+using Zan.Net.Http;
+using Zan.Net.Http.Client;
+namespace Zan.Account.Update;
+
+// 跨应用自动更新下载与安装结果。
+public class SuiteUpdateApplyResult {
+    public bool ok;
+    public bool needsRestart;
+    public bool stagedOnly;
+    public string targetVersion;
+    public string stagedPath;
+    public string message;
+
+    public SuiteUpdateApplyResult() {
+        this.ok = false;
+        this.needsRestart = false;
+        this.stagedOnly = false;
+        this.targetVersion = "";
+        this.stagedPath = "";
+        this.message = "";
+    }
+}

@@ -10,61 +10,6 @@ using Zan.Net.Http.Client;
 
 namespace Zan.Account.Update;
 
-// 跨应用通用自动更新检查结果。
-public class SuiteUpdateCheckResult {
-    public bool ok;
-    public bool hasUpdate;
-    public bool signatureVerified;
-    public bool filteredByChannel;
-    public string channel;
-    public string currentVersion;
-    public string remoteVersion;
-    public string releaseDate;
-    public string changelog;
-    public string packageUrl;
-    public long packageSize;
-    public string manifestSource;
-    public string signerInfo;
-    public string errorMessage;
-    public UpdateManifest? manifest;
-
-    public SuiteUpdateCheckResult() {
-        this.ok = false;
-        this.hasUpdate = false;
-        this.signatureVerified = false;
-        this.filteredByChannel = false;
-        this.channel = "stable";
-        this.currentVersion = "1.0.0";
-        this.remoteVersion = "";
-        this.releaseDate = "";
-        this.changelog = "";
-        this.packageUrl = "";
-        this.packageSize = 0L;
-        this.manifestSource = "";
-        this.signerInfo = "";
-        this.errorMessage = "";
-        this.manifest = null;
-    }
-}
-
-// 跨应用自动更新下载与安装结果。
-public class SuiteUpdateApplyResult {
-    public bool ok;
-    public bool needsRestart;
-    public bool stagedOnly;
-    public string targetVersion;
-    public string stagedPath;
-    public string message;
-
-    public SuiteUpdateApplyResult() {
-        this.ok = false;
-        this.needsRestart = false;
-        this.stagedOnly = false;
-        this.targetVersion = "";
-        this.stagedPath = "";
-        this.message = "";
-    }
-}
 
 // Zan 套件通用商业级自动更新与环境诊断服务（基于 Zan.AppUpdate）：
 //   - 信任锚优先级：安装目录本地公钥 -> 编译期内嵌 AccountReleaseConfig 更新公钥 -> 环境变量（仅未锁定时允许）；

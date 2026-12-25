@@ -1,0 +1,38 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Json;
+using Zan.Security.Cryptography;
+namespace Zan.Account;
+
+// 服务端 RS256 签名权益令牌解析结果。
+public class AccountEntitlementClaims {
+    public bool valid;
+    public string error;
+    public string userId;
+    public string deviceId;
+    public long issuedUnix;
+    public long expiresUnix;
+    public long offlineUntilUnix;
+    public int version;
+    public Dictionary<string, AccountEntitlement> entitlements;
+
+    public AccountEntitlementClaims() {
+        this.valid = false;
+        this.error = "";
+        this.userId = "";
+        this.deviceId = "";
+        this.issuedUnix = 0L;
+        this.expiresUnix = 0L;
+        this.offlineUntilUnix = 0L;
+        this.version = 1;
+        this.entitlements = new Dictionary<string, AccountEntitlement>();
+    }
+
+    public static AccountEntitlementClaims Failure(string err) {
+        AccountEntitlementClaims c = new AccountEntitlementClaims();
+        c.valid = false;
+        c.error = err == null ? "invalid_entitlement_token" : err;
+        return c;
+    }
+}

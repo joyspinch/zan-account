@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Zan.Account;
+using Zan.AppUpdate;
+using Zan.Json;
+using Zan.Net.Http;
+using Zan.Net.Http.Client;
+namespace Zan.Account.Update;
+
+// 跨应用通用自动更新检查结果。
+public class SuiteUpdateCheckResult {
+    public bool ok;
+    public bool hasUpdate;
+    public bool signatureVerified;
+    public bool filteredByChannel;
+    public string channel;
+    public string currentVersion;
+    public string remoteVersion;
+    public string releaseDate;
+    public string changelog;
+    public string packageUrl;
+    public long packageSize;
+    public string manifestSource;
+    public string signerInfo;
+    public string errorMessage;
+    public UpdateManifest? manifest;
+
+    public SuiteUpdateCheckResult() {
+        this.ok = false;
+        this.hasUpdate = false;
+        this.signatureVerified = false;
+        this.filteredByChannel = false;
+        this.channel = "stable";
+        this.currentVersion = "1.0.0";
+        this.remoteVersion = "";
+        this.releaseDate = "";
+        this.changelog = "";
+        this.packageUrl = "";
+        this.packageSize = 0L;
+        this.manifestSource = "";
+        this.signerInfo = "";
+        this.errorMessage = "";
+        this.manifest = null;
+    }
+}
