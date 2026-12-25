@@ -317,12 +317,12 @@ public static class AccountSessionStore {
     public static void Clear(string? localDataDir, bool clearShared) {
         string localPath = AccountSessionStore.ResolvePortablePath(localDataDir);
         if (localPath != "" && File.Exists(localPath)) {
-            try { File.Delete(localPath); } catch (Exception) { }
+            try { File.Delete(localPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountSessionStore] " + catchEx.Message); }
         }
         if (clearShared) {
             string sharedPath = AccountSessionStore.ResolveSharedPath();
             if (sharedPath != "" && sharedPath != localPath && File.Exists(sharedPath)) {
-                try { File.Delete(sharedPath); } catch (Exception) { }
+                try { File.Delete(sharedPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountSessionStore] " + catchEx.Message); }
             }
         }
     }

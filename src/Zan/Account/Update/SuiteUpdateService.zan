@@ -258,7 +258,7 @@ public static class SuiteUpdateService {
                 res.errorMessage = "无法连接更新服务器: " + ex.Message;
                 return res;
             } finally {
-                try { cli.Close(); } catch (Exception) { }
+                try { cli.Close(); } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); }
             }
         } else {
             string localPath = SuiteUpdateService.StripFileUri(feed).Replace("\\", "/");
@@ -389,26 +389,26 @@ public static class SuiteUpdateService {
             }
             SuiteUpdateService.downloadSeq = SuiteUpdateService.downloadSeq + 1;
             string partPath = pendZip + ".part" + Convert.ToString(SuiteUpdateService.downloadSeq);
-            if (File.Exists(partPath)) { try { File.Delete(partPath); } catch (Exception) { } }
+            if (File.Exists(partPath)) { try { File.Delete(partPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); } }
             HttpClient cli = useTls ? HttpClient.CreateHttps(host, port) : new HttpClient(host, port);
             try {
                 cli.SetTimeout(60000);
                 int n = await cli.DownloadRangeToFileAsync(reqPath, partPath, "");
                 if (n <= 0) {
                     string dlErr = cli.LastDownloadError();
-                    try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception) { }
+                    try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); }
                     outRes.message = (dlErr != null && dlErr != "") ? ("下载更新包失败: " + dlErr) : "下载更新包返回空内容";
                     return outRes;
                 }
                 if (File.Exists(pendZip)) { File.Delete(pendZip); }
                 File.Copy(partPath, pendZip);
-                try { File.Delete(partPath); } catch (Exception) { }
+                try { File.Delete(partPath); } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); }
             } catch (Exception ex) {
-                try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception) { }
+                try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); }
                 outRes.message = "下载更新包异常: " + ex.Message;
                 return outRes;
             } finally {
-                try { cli.Close(); } catch (Exception) { }
+                try { cli.Close(); } catch (Exception catchEx) { Console.ErrorWriteLine("[SuiteUpdateService] " + catchEx.Message); }
             }
         } else {
             string localZip = SuiteUpdateService.StripFileUri(resolvedPkg).Replace("\\", "/");

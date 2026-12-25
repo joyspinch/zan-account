@@ -89,7 +89,7 @@ public class AccountReleaseConfig {
                     if (rawExt != null && rawExt.Trim() != "") {
                         cfg.ApplyJson(rawExt, false);
                     }
-                } catch (Exception) { }
+                } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountReleaseConfig] " + catchEx.Message); }
             }
             cfg.ApplyEnvFallbacks();
         }
@@ -210,7 +210,7 @@ public class AccountReleaseConfig {
                     if (raw != null && raw.Trim() != "") {
                         this.entitlementPublicKeyPem = raw;
                     }
-                } catch (Exception) { }
+                } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountReleaseConfig] " + catchEx.Message); }
             }
         }
 
@@ -225,7 +225,7 @@ public class AccountReleaseConfig {
                     if (rawUp != null && rawUp.Trim() != "") {
                         this.updatePublicKeyPem = rawUp;
                     }
-                } catch (Exception) { }
+                } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountReleaseConfig] " + catchEx.Message); }
             }
         }
     }
