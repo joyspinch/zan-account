@@ -69,8 +69,8 @@ public static class MvcAccountContract {
             List<string> keys = entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                AccountEntitlement v = null;
-                if (entitlements.TryGetValue(k, out v) && v != null) {
+                if (entitlements.ContainsKey(k)) {
+                    AccountEntitlement v = entitlements[k];
                     entObj.Put(k, v.ToJsonValue());
                 }
             }

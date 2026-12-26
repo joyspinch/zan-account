@@ -142,12 +142,12 @@ public class AccountSession {
         string pid = productId == null ? "" : productId.Trim().ToLower();
         AccountEntitlement? appEnt = null;
         AccountEntitlement? suiteEnt = null;
-        AccountEntitlement raw = null;
-        if (pid != "" && this.entitlements != null && this.entitlements.TryGetValue(pid, out raw) && raw != null) {
+        if (pid != "" && this.entitlements != null && this.entitlements.ContainsKey(pid)) {
+            AccountEntitlement raw = this.entitlements[pid];
             appEnt = raw.EvaluateAt(nowUnix);
         }
-        AccountEntitlement rawSuite = null;
-        if (this.entitlements != null && this.entitlements.TryGetValue(AccountSession.SuiteProductId, out rawSuite) && rawSuite != null) {
+        if (this.entitlements != null && this.entitlements.ContainsKey(AccountSession.SuiteProductId)) {
+            AccountEntitlement rawSuite = this.entitlements[AccountSession.SuiteProductId];
             suiteEnt = rawSuite.EvaluateAt(nowUnix);
         }
         if (appEnt == null && suiteEnt == null) {
@@ -208,8 +208,8 @@ public class AccountSession {
             List<string> keys = this.entitlements.Keys;
             for (int i = 0; i < keys.Count; i = i + 1) {
                 string k = keys[i];
-                AccountEntitlement v = null;
-                if (this.entitlements.TryGetValue(k, out v) && v != null) {
+                if (this.entitlements.ContainsKey(k)) {
+                    AccountEntitlement v = this.entitlements[k];
                     entMap.Put(k, v.ToJsonValue());
                 }
             }
