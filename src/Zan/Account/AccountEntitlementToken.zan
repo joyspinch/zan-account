@@ -162,7 +162,7 @@ public static class AccountEntitlementToken {
         if (publicPem == null || publicPem.Trim() == "") {
             return AccountEntitlementClaims.Failure("公钥 PEM 为空");
         }
-        RsaKey key = RsaKey.FromPublicPem(publicPem);
+        RsaKey? key = RsaKey.FromPublicPem(publicPem);
         if (key == null) {
             return AccountEntitlementClaims.Failure("公钥 PEM 解析失败");
         }
