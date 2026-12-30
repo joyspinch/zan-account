@@ -1,12 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Text;
-using Zan.Account;
 using Zan.AppUpdate;
-using Zan.Json;
-using Zan.Net.Http;
-using Zan.Net.Http.Client;
 namespace Zan.Account.Update;
 
 // 跨应用通用自动更新检查结果。
